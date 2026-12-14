@@ -2,33 +2,13 @@
 #define DESK_READ_H
 
 #include <QObject>
-#include<QTimer>
-#include<QApplication>
-#include<QScreen>
-#include<QImage>
-#include<QMutex>
-#include<QString>
-#include <atomic>
+#include <QThread>
+#include <QTimer>
+#include <QScreen>
+#include <QImage>
 #include <memory>
-#include"video_common.h"
-#include"workthread.h"
+#include "video_common.h"
 #include "dxgi_desktop_capture.h"
-
-class Desk_Read;
-class DeskReadThread: public WorkThread
-{
-    Q_OBJECT
-public:
-
-    void setDeskRead(Desk_Read *newDeskRead);
-
-public slots:
-    void slot_threadReadMore();
-
-private:
-    Desk_Read* m_deskRead;
-};
-
 
 class Desk_Read : public QObject
 {
@@ -45,20 +25,27 @@ public slots:
     void setCaptureSettings(int maxWidth, int maxHeight, int frameRate);
     void setCaptureScreenName(const QString &screenName);
     void slot_scheduleFrame();
-    void slot_getScreenFrame();
 private:
+    struct FrameRequest {
+        quint64 generation;
+        QString screen;
+        QRect geometry;
+        QPoint cursor;
+        QSize limit;
+    };
     QScreen *captureScreen() const;
+    void captureFrame(const FrameRequest &request);
+    void processFrame(const FrameRequest &request, QImage image, DesktopCaptureTiming timing);
+    void deliverFrame(quint64 generation, const QImage &image);
 
     QTimer* m_timer;
-    QSharedPointer<DeskReadThread> m_deskReadThread;
-    std::atomic_bool m_capturing;
-    std::atomic_bool m_frameQueued;
-    std::atomic_int m_maxWidth;
-    std::atomic_int m_maxHeight;
-    std::atomic_int m_frameRate;
-    std::atomic_int m_cursorX { 0 };
-    std::atomic_int m_cursorY { 0 };
-    mutable QMutex m_captureScreenMutex;
+    QThread m_thread;
+    QObject *m_worker;
+    bool m_capturing = false;
+    bool m_frameQueued = false;
+    quint64 m_generation = 0;
+    QSize m_limit { DESKTOP_IMAGE_WIDTH, DESKTOP_IMAGE_HEIGHT };
+    int m_frameRate = DESKTOP_FRAME_RATE;
     QString m_captureScreenName;
     QString m_lastCaptureBackend;
     std::unique_ptr<DxgiDesktopCapture> m_dxgiCapture;

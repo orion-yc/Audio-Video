@@ -27,6 +27,7 @@ public:
     void fetchAvatar(qint64 userId);
     void createRoom();
     void joinRoom(const QString &id);
+    void cancelRoomRequest();
     void leaveRoom();
     void sendChat(const QString &message);
     void logout();
@@ -53,6 +54,7 @@ private:
     void openChat();
     QWebSocket *m_chat = nullptr;
     QTimer m_chatRetry;
+    QNetworkReply *m_roomReply = nullptr;
     quint64 m_roomGeneration = 0;
     quint64 m_avatarVersion = 0;
     QNetworkAccessManager m_http;

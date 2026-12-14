@@ -11,7 +11,7 @@ namespace {
 
 QImage desktopTestImage()
 {
-    QImage image(2560, 1440, QImage::Format_RGB888);
+    QImage image(2560, 1440, QImage::Format_ARGB32);
     image.fill(Qt::white);
     QPainter painter(&image);
     painter.setRenderHint(QPainter::TextAntialiasing, true);
@@ -116,7 +116,8 @@ int main(int argc, char *argv[])
 
     QImage cameraDecoded;
     QString cameraBackend;
-    if (!encodeAndDecode(source, false, &cameraDecoded, &cameraBackend)) {
+    if (!encodeAndDecode(source.convertToFormat(QImage::Format_RGB888), false,
+                         &cameraDecoded, &cameraBackend)) {
         qCritical() << "H.264 4:2:0 encode/decode failed.";
         return 1;
     }

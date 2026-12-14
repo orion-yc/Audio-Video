@@ -105,7 +105,8 @@ bool DxgiDesktopCapture::initialize(const QString &outputName, const QRect &scre
             && (screenGeometry.isEmpty() || screenGeometry == m_requestedGeometry)) {
         return true;
     }
-    if (!m_duplication && outputName == m_lastInitFailureName) {
+    if (!m_duplication && m_initFailure.isValid() && m_initFailure.elapsed() < 3000
+            && outputName == m_requestedOutputName && screenGeometry == m_requestedGeometry) {
         return false;
     }
     reset();
@@ -118,7 +119,7 @@ bool DxgiDesktopCapture::initialize(const QString &outputName, const QRect &scre
     ComPtr<IDXGIFactory1> factory;
     const HRESULT factoryResult = CreateDXGIFactory1(IID_PPV_ARGS(&factory));
     if (FAILED(factoryResult)) {
-        m_lastInitFailureName = outputName;
+        m_initFailure.start();
         logDxgi(QStringLiteral("dxgi_factory_failed"),
                 {{QStringLiteral("screen"), outputName},
                  {QStringLiteral("hresult"), hresultString(factoryResult)}});
@@ -206,7 +207,7 @@ bool DxgiDesktopCapture::initialize(const QString &outputName, const QRect &scre
                 continue;
             }
             m_outputName = QString::fromWCharArray(description.DeviceName);
-            m_lastInitFailureName.clear();
+            m_initFailure.invalidate();
             logDxgi(QStringLiteral("dxgi_initialized"),
                     {{QStringLiteral("adapter"), adapterName},
                      {QStringLiteral("output"), m_outputName},
@@ -214,7 +215,7 @@ bool DxgiDesktopCapture::initialize(const QString &outputName, const QRect &scre
             return true;
         }
     }
-    m_lastInitFailureName = outputName;
+    m_initFailure.start();
     logDxgi(QStringLiteral("dxgi_output_not_found"),
             {{QStringLiteral("screen"), outputName},
              {QStringLiteral("saw_output"), sawOutput},
@@ -243,8 +244,7 @@ bool DxgiDesktopCapture::ensureStagingTexture(const D3D11_TEXTURE2D_DESC &source
     m_size = QSize(static_cast<int>(sourceDescription.Width),
                    static_cast<int>(sourceDescription.Height));
     m_lastImage = QImage(m_size, QImage::Format_ARGB32);
-    m_lastImage.fill(Qt::black);
-    return true;
+    return !m_lastImage.isNull();
 }
 
 bool DxgiDesktopCapture::copyMappedFrame(const DXGI_OUTDUPL_FRAME_INFO &frameInfo,
@@ -262,7 +262,7 @@ bool DxgiDesktopCapture::copyMappedFrame(const DXGI_OUTDUPL_FRAME_INFO &frameInf
         const QRect bounds = QRect(dirty.left, dirty.top,
                                    dirty.right - dirty.left, dirty.bottom - dirty.top)
                                  .intersected(QRect(QPoint(), size));
-        for (int y = bounds.top(); y < bounds.bottom(); ++y) {
+        for (int y = bounds.top(); y <= bounds.bottom(); ++y) {
             auto *destination = m_lastImage.scanLine(y) + bounds.left() * 4;
             const auto *row = source + static_cast<size_t>(y) * mapped.RowPitch
                     + static_cast<size_t>(bounds.left()) * 4;
@@ -300,6 +300,9 @@ bool DxgiDesktopCapture::capture(const QString &outputName, const QRect &screenG
         return false;
     }
     if (FAILED(acquireResult) || !resource) {
+        if (SUCCEEDED(acquireResult)) m_duplication->ReleaseFrame();
+        reset();
+        m_initFailure.start();
         return false;
     }
 
@@ -315,23 +318,37 @@ bool DxgiDesktopCapture::capture(const QString &outputName, const QRect &screenG
     bool copied = false;
     if (SUCCEEDED(resource.As(&source))) {
         source->GetDesc(&sourceDescription);
+        const QSize frameSize(static_cast<int>(sourceDescription.Width),
+                              static_cast<int>(sourceDescription.Height));
+        const bool haveBase = m_staging && !m_lastImage.isNull() && frameSize == m_size;
         if (ensureStagingTexture(sourceDescription)) {
+            // The acquired texture already contains the final pixels, including
+            // moved windows. Copy their destinations along with dirty regions.
+            const RECT full{0, 0, frameSize.width(), frameSize.height()};
+            constexpr UINT maxRegions = 64;
             std::vector<RECT> dirtyRects;
-            if (frameInfo.TotalMetadataBufferSize > 0) {
-                dirtyRects.resize(frameInfo.TotalMetadataBufferSize / sizeof(RECT) + 1);
-                UINT bytes = frameInfo.TotalMetadataBufferSize;
-                if (FAILED(m_duplication->GetFrameDirtyRects(
-                               static_cast<UINT>(dirtyRects.size() * sizeof(RECT)),
-                               dirtyRects.data(), &bytes))) {
-                    dirtyRects.clear();
-                } else {
-                    dirtyRects.resize(bytes / sizeof(RECT));
+            const UINT metadata = frameInfo.TotalMetadataBufferSize;
+            if (haveBase && metadata && metadata <= maxRegions * sizeof(DXGI_OUTDUPL_MOVE_RECT)) {
+                RECT dirty[maxRegions];
+                DXGI_OUTDUPL_MOVE_RECT moves[maxRegions];
+                UINT dirtyBytes = 0, moveBytes = 0;
+                if (SUCCEEDED(m_duplication->GetFrameDirtyRects(sizeof(dirty), dirty, &dirtyBytes))
+                        && SUCCEEDED(m_duplication->GetFrameMoveRects(sizeof(moves), moves, &moveBytes))
+                        && dirtyBytes / sizeof(RECT) + moveBytes / sizeof(moves[0]) <= maxRegions) {
+                    dirtyRects.assign(dirty, dirty + dirtyBytes / sizeof(RECT));
+                    for (UINT i = 0; i < moveBytes / sizeof(moves[0]); ++i)
+                        dirtyRects.push_back(moves[i].DestinationRect);
                 }
             }
-            if (dirtyRects.empty()) {
-                dirtyRects.push_back(RECT{0, 0, static_cast<LONG>(sourceDescription.Width),
-                                          static_cast<LONG>(sourceDescription.Height)});
+            bool fullCopy = dirtyRects.empty();
+            for (const RECT &r : dirtyRects) {
+                if (r.left < 0 || r.top < 0 || r.right > full.right || r.bottom > full.bottom
+                        || r.left >= r.right || r.top >= r.bottom) {
+                    fullCopy = true;
+                    break;
+                }
             }
+            if (fullCopy) dirtyRects.assign(1, full);
             for (const RECT &dirty : dirtyRects) {
                 D3D11_BOX box{static_cast<UINT>(dirty.left), static_cast<UINT>(dirty.top), 0,
                               static_cast<UINT>(dirty.right), static_cast<UINT>(dirty.bottom), 1};
@@ -354,6 +371,9 @@ bool DxgiDesktopCapture::capture(const QString &outputName, const QRect &screenG
     }
     m_duplication->ReleaseFrame();
     if (!copied) {
+        // Subsequent metadata only describes changes since this acquisition.
+        m_lastImage = QImage();
+        m_staging.Reset();
         return false;
     }
     *image = m_lastImage;

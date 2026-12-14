@@ -307,7 +307,6 @@ private:
     std::atomic<quint64>              m_remoteVideoGeneration { 0 };
     std::map<int, std::unique_ptr<H264Decoder>> m_mapIDToVideoDecoder;
     std::atomic_bool                 m_videoEncodeBusy;
-    std::mutex                       m_pendingDesktopFrameMutex;
     QImage                           m_pendingDesktopFrame;
     quint64                          m_videoStreamGeneration;
     VideoSource                      m_activeVideoSource;
@@ -363,6 +362,7 @@ private:
     void updateLatencyDisplay(int latencyMs);
     QElapsedTimer m_mediaLatencyClock;
     void resetDesktopShareStats();
+    void drainPendingDesktopFrame();
     void queueVideoFrame(const QImage &image, int frameRate, int bitRate,
                          bool desktopContent);
 };

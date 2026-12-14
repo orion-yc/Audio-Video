@@ -36,10 +36,17 @@ void GatewayClient::request(const QByteArray &method, const QString &path, const
     if (authorized) req.setRawHeader("Authorization", "Bearer " + m_token);
     const quint64 epoch = m_epoch;
     auto clock = QSharedPointer<QElapsedTimer>::create(); clock->start();
-    auto &http = operation == "health" ? m_healthHttp : m_http;
+    // Keep the authenticated API connection warm between lobby actions.
+    // Login probes and probes during other requests stay isolated.
+    const bool idleProbe = operation == "health" && authenticated() && m_requests.isEmpty();
+    auto &http = operation == "health" && !idleProbe ? m_healthHttp : m_http;
+    if (operation == "health") req.setPriority(QNetworkRequest::LowPriority);
+    if (operation == "room") req.setPriority(QNetworkRequest::HighPriority);
+    const quint64 roomGeneration = m_roomGeneration;
     const int proxyType = static_cast<int>(http.proxy().type());
     QNetworkReply *reply = http.sendCustomRequest(req, method, body);
     m_requests.insert(reply);
+    if (operation == "room") m_roomReply = reply;
     auto timings = QSharedPointer<QVariantMap>::create();
     timings->insert("phase", "connecting");
     auto mark = [clock, timings](const QString &phase) {
@@ -58,14 +65,18 @@ void GatewayClient::request(const QByteArray &method, const QString &path, const
         reply->abort();
     });
     deadline->start(timeoutMs);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, epoch, operation, done, clock,
+    connect(reply, &QNetworkReply::finished, this, [this, reply, epoch, roomGeneration, operation, done, clock,
                                                   timings, method, path, body, authorized,
                                                   contentType, attempt, deadline, proxyType]() {
         deadline->stop();
         m_requests.remove(reply);
+        if (reply == m_roomReply) m_roomReply = nullptr;
+        const auto cancelled = [&] {
+            return epoch != m_epoch || (operation == "room" && roomGeneration != m_roomGeneration);
+        };
         if (operation == "health") m_healthPending = false;
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        const QByteArray data = reply->readAll();
+        const QByteArray data = reply->isOpen() ? reply->readAll() : QByteArray();
         const auto error = reply->error();
         const bool timedOut = reply->property("gatewayTimedOut").toBool()
                 || error == QNetworkReply::TimeoutError;
@@ -85,12 +96,12 @@ void GatewayClient::request(const QByteArray &method, const QString &path, const
         fields.insert("timed_out", timedOut);
         fields.insert("success", success);
         fields.insert("attempt", attempt + 1);
-        fields.insert("cancelled", epoch != m_epoch);
+        fields.insert("cancelled", cancelled());
         fields.insert("configured_proxy_type", proxyType);
         fields.insert("cloudflare_ray", QString::fromLatin1(reply->rawHeader("CF-Ray")).left(128));
         Q_EMIT requestDiagnostic(fields);
         reply->deleteLater();
-        if (epoch != m_epoch) return;
+        if (cancelled()) return;
         if (operation == "health")
             Q_EMIT latencyMeasured(success ? static_cast<int>(clock->elapsed()) : -2);
         // Only login is safe to retry here. Never replay registration or room/profile mutations.
@@ -159,9 +170,8 @@ void GatewayClient::fetchAvatar(qint64 id) {
     request("GET",QString("/v1/users/%1/avatar").arg(id),{},"avatar-fetch",[this,id,version](int,const QByteArray &data){if(version==m_avatarVersion)Q_EMIT avatarReceived(id,data);});
 }
 void GatewayClient::createRoom() {
-    const quint64 generation=++m_roomGeneration;
-    request("POST","/v1/rooms","{}","room",[this,generation](int,const QByteArray &data){
-        if(generation!=m_roomGeneration)return;
+    cancelRoomRequest();
+    request("POST","/v1/rooms","{}","room",[this](int,const QByteArray &data){
         const auto obj=object(data);const QString id=obj.value("room_id").toString();
         const QString token=obj.value("token").toString();
         if(id.isEmpty()||token.isEmpty()){Q_EMIT failed("room","Invalid room response");return;}
@@ -170,17 +180,21 @@ void GatewayClient::createRoom() {
 }
 void GatewayClient::joinRoom(const QString &id) {
     if (id.isEmpty() || id.contains('/') || id.size()>128) {Q_EMIT failed("room","Invalid room ID");return;}
-    const quint64 generation=++m_roomGeneration;
-    request("POST",roomPath(id)+"/join","{}","room",[this,id,generation](int,const QByteArray &data){
-        if(generation!=m_roomGeneration)return;
+    cancelRoomRequest();
+    request("POST",roomPath(id)+"/join","{}","room",[this,id](int,const QByteArray &data){
         const auto obj=object(data); const QString token=obj.value("token").toString();
         if(token.isEmpty()||obj.value("room_id").toString()!=id){Q_EMIT failed("room","Invalid room token");return;}
         m_room=id; openChat(); Q_EMIT roomJoined(id,token);
     });
 }
+void GatewayClient::cancelRoomRequest() {
+    // abort() can synchronously emit finished(), so invalidate the request first.
+    ++m_roomGeneration;
+    if (m_roomReply) m_roomReply->abort();
+}
 void GatewayClient::leaveRoom() {
     const QString id=m_room; m_room.clear();
-    ++m_roomGeneration;m_chatRetry.stop();if(m_chat){m_chat->disconnect(this);m_chat->close();m_chat->deleteLater();m_chat=nullptr;} if(id.isEmpty()||!authenticated())return;
+    cancelRoomRequest();m_chatRetry.stop();if(m_chat){m_chat->disconnect(this);m_chat->close();m_chat->deleteLater();m_chat=nullptr;} if(id.isEmpty()||!authenticated())return;
     request("POST",roomPath(id)+"/leave","{}","leave",[](int,const QByteArray &){});
 }
 void GatewayClient::logout() {

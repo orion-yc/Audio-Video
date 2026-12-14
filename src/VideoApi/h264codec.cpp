@@ -240,13 +240,20 @@ bool H264Encoder::encode(const QImage &image, int frameRate, int bitRate,
         }
     }
 
-    QImage rgb = image.convertToFormat(QImage::Format_RGB888);
-    if (rgb.width() != m_size.width() || rgb.height() != m_size.height()) {
-        rgb = rgb.copy(0, 0, m_size.width(), m_size.height());
+    // DXGI produces native ARGB words (BGRA bytes on Windows). Feed them
+    // directly to swscale instead of allocating a full RGB24 intermediate.
+    QImage source = image;
+    AVPixelFormat sourceFormat = AV_PIX_FMT_RGB24;
+    if (image.format() == QImage::Format_ARGB32 || image.format() == QImage::Format_RGB32) {
+        sourceFormat = AV_PIX_FMT_RGB32;
+    } else if (image.format() != QImage::Format_RGB888) {
+        source = image.convertToFormat(QImage::Format_RGB888);
+        if (source.isNull()) return false;
     }
 
+    // Preserve the original row stride while cropping the odd edge for 4:2:0.
     m_scaler = sws_getCachedContext(m_scaler,
-                                    rgb.width(), rgb.height(), AV_PIX_FMT_RGB24,
+                                    m_size.width(), m_size.height(), sourceFormat,
                                     m_size.width(), m_size.height(), m_context->pix_fmt,
                                     SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
     if (!m_scaler) {
@@ -260,10 +267,12 @@ bool H264Encoder::encode(const QImage &image, int frameRate, int bitRate,
         return false;
     }
 
-    const uint8_t *sourceData[] = { rgb.constBits() };
-    const int sourceStride[] = { static_cast<int>(rgb.bytesPerLine()) };
-    sws_scale(m_scaler, sourceData, sourceStride, 0, rgb.height(),
-              m_frame->data, m_frame->linesize);
+    const uint8_t *sourceData[4] = { source.constBits() };
+    const int sourceStride[4] = { static_cast<int>(source.bytesPerLine()) };
+    if (sws_scale(m_scaler, sourceData, sourceStride, 0, m_size.height(),
+                  m_frame->data, m_frame->linesize) != m_size.height()) {
+        return false;
+    }
     m_frame->pts = m_nextPts++;
     m_frame->pict_type = m_forceKeyFrame ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;
 

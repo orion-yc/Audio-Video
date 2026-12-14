@@ -36,6 +36,7 @@ signals:
     void SIG_keyframeRequested();
     void SIG_bitrateRequested(int bitrate);
     void SIG_videoQueued();
+    void SIG_videoReady();
     void SIG_publicationStatus(QString detail);
     void SIG_statsUpdated(double fps, double bitrate, double packetLoss, double jitterMs, double rttMs);
     void SIG_latencyMeasured(int ms);

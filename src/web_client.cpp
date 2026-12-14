@@ -132,6 +132,7 @@ void CKernal::setupWebRtc() {
                                                {QStringLiteral("desktop"), m_activeVideoSource == VideoSource::Desktop}});
         if(m_webTargetBitrate==0||qAbs(effective-m_webTargetBitrate)>m_webTargetBitrate/5){m_webTargetBitrate=effective;m_webBitrateClock.restart();}
     });
+    connect(m_rtc, &RtcSession::SIG_videoReady, this, &CKernal::drainPendingDesktopFrame);
     connect(m_rtc,&RtcSession::SIG_videoQueued,this,[this]{if(m_activeVideoSource==VideoSource::Desktop)++m_webQueuedFrames;});
     connect(m_rtc,&RtcSession::SIG_publicationStatus,m_roomDialog,&RoomDialog::slot_setMediaStatus);
 }

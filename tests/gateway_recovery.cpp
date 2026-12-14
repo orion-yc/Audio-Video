@@ -85,6 +85,26 @@ int main(int argc, char **argv) {
     gateway.login("test-phone", "test-password-secret");
     check(waitFor([&] { return loggedIn == 1; }) && logins == 2 && failures == 0,
           "transient login 520 is retried once and succeeds");
+    int rooms = 0, joined = 0;
+    QObject::connect(&gateway, &GatewayClient::roomJoined, &app, [&] { ++joined; });
+    handler = [&](QTcpSocket *s, const QByteArray &path) {
+        if (path == "/v1/rooms") {
+            ++rooms;
+            QTimer::singleShot(200, s, [s] { respond(s, 401, "{}"); });
+        } else if (path == "/v1/rooms/fresh/join") {
+            respond(s, 200, R"({"room_id":"fresh","token":"media-token"})");
+        } else {
+            respond(s, 404, "{}");
+        }
+    };
+    gateway.createRoom();
+    check(waitFor([&] { return rooms == 1; }), "room creation in flight");
+    gateway.cancelRoomRequest();
+    gateway.joinRoom("fresh");
+    check(waitFor([&] { return joined == 1; }), "join succeeds after cancelled creation");
+    waitMs(350);
+    check(gateway.authenticated() && gateway.roomId() == "fresh" && failures == 0 && rooms == 1,
+          "cancelled room request cannot expire session or interfere with next room");
     gateway.logout();
 
     int before = logins;

@@ -136,7 +136,7 @@ struct RtcSession::Impl : livekit::RoomDelegate {
                         std::visit([&](const auto &typed) {
                             using T = std::decay_t<decltype(typed)>;
                             if constexpr (std::is_same_v<T, livekit::RtcOutboundRtpStats>) {
-                                if (typed.stream.kind == "video" || typed.outbound.active) {
+                                if (typed.stream.kind == "video") {
                                     bytesSent = qMax(bytesSent, typed.sent.bytes_sent);
                                     framesSent = qMax(framesSent,
                                                       static_cast<quint64>(typed.outbound.frames_sent));
@@ -148,14 +148,14 @@ struct RtcSession::Impl : livekit::RoomDelegate {
                                         lossPercent = typed.remote_inbound.fraction_lost * 100.0;
                                     }
                                 }
-                            } else if constexpr (std::is_same_v<T, livekit::RtcInboundRtpStats>) {
-                                if (typed.stream.kind == "audio" || typed.stream.kind == "video") {
-                                    if (typed.received.jitter > 0.0) {
-                                        jitterMs = typed.received.jitter * 1000.0;
-                                    }
-                                }
                             }
                         }, record.stats);
+                    }
+                    for (const auto &record : stats.subscriber_stats) {
+                        const auto *in = std::get_if<livekit::RtcInboundRtpStats>(&record.stats);
+                        if (in && (in->stream.kind == "audio" || in->stream.kind == "video")
+                                && in->received.jitter >= 0.0)
+                            jitterMs = qMax(jitterMs, in->received.jitter * 1000.0);
                     }
                     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
                     double bitrate = -1.0;
@@ -287,10 +287,16 @@ struct RtcSession::Impl : livekit::RoomDelegate {
             livekit::VideoStream::Options opts;opts.capacity=2;opts.format=livekit::VideoBufferType::BGRA;
             r.setOnVideoFrameCallback(id,name,[this,id,qid](const livekit::VideoFrame &f,std::int64_t) {
                 if(f.type()!=livekit::VideoBufferType::BGRA||f.width()<1||f.height()<1||f.dataSize()<std::size_t(f.width())*f.height()*4)return;
+                // The SDK owns f only for this callback. Copy and free large
+                // buffers outside the lock shared with the GUI and other tracks.
+                QImage next = QImage(f.data(), f.width(), f.height(), f.width()*4,
+                                     QImage::Format_ARGB32).copy();
+                if (next.isNull()) return;
                 bool schedule=false;
                 {
                     std::lock_guard<std::mutex> lock(framesMutex);
-                    auto &box=mailboxes[id];box.image=QImage(f.data(),f.width(),f.height(),f.width()*4,QImage::Format_ARGB32).copy();
+                    auto &box=mailboxes[id];
+                    box.image.swap(next);
                     if(!box.pending){box.pending=true;schedule=true;}
                 }
                 if(schedule)post([this,id,qid](RtcSession *o){
@@ -334,7 +340,17 @@ struct RtcSession::Impl : livekit::RoomDelegate {
         if (!starting) post([](RtcSession *o){o->setState(State::Failed,QStringLiteral("音视频连接已断开，请重新加入房间"));});
     }
     void capture(QByteArray data,bool key,int w,int h,int fps,int bitrate,bool screen,quint64 g) {
-        struct Pending {RtcSession *o;~Pending(){o->m_videoPending=false;}} pending{owner};
+        struct Pending {
+            Impl *impl;
+            bool queued = false;
+            ~Pending() {
+                impl->owner->m_videoPending.store(false);
+                impl->post([accepted = queued](RtcSession *o) {
+                    if (accepted) Q_EMIT o->SIG_videoQueued();
+                    Q_EMIT o->SIG_videoReady();
+                });
+            }
+        } pending{this};
         if(g!=generation||owner->m_generation.load()!=g||!room)return;
         try {
             auto lp=room->localParticipant().lock();if(!lp)return;
@@ -413,7 +429,7 @@ struct RtcSession::Impl : livekit::RoomDelegate {
                 DiagnosticLogger::instance().recordLiveKitQueued(
                             queueTimer.nsecsElapsed() / 1000, data.size(),
                             owner->m_videoPending.load() ? 1 : 0);
-                post([](RtcSession *o){Q_EMIT o->SIG_videoQueued();});
+                pending.queued = true;
             }
             else{
                 DiagnosticLogger::instance().recordDroppedFrame(QStringLiteral("livekit_queue_rejected"));
