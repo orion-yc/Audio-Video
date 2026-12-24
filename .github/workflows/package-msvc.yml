@@ -1,0 +1,101 @@
+name: Package Windows MSVC
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version, for example 2.0.2'
+        required: true
+        default: '2.0.2'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Build installer and portable archive
+    runs-on: windows-2025
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out dev
+        uses: actions/checkout@v4
+        with:
+          ref: dev
+          fetch-depth: 0
+
+      - name: Install Qt 6.11.1 MSVC 2022 x64
+        id: install-qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.11.1'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: qtmultimedia
+          cache: true
+
+      - name: Locate Visual Studio developer tools
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) {
+              throw "vswhere.exe was not found at $vswhere"
+          }
+
+          $vsDevCmd = & $vswhere -latest -products * `
+              -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+              -find Common7\Tools\VsDevCmd.bat | Select-Object -First 1
+          if ([string]::IsNullOrWhiteSpace($vsDevCmd)) {
+              throw 'A Visual Studio installation with the MSVC x64 toolset was not found.'
+          }
+
+          "VS_DEV_CMD=$vsDevCmd" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Using Visual Studio developer tools at $vsDevCmd"
+
+      - name: Check packaging prerequisites
+        shell: pwsh
+        run: |
+          if (-not (Test-Path -LiteralPath (Join-Path $env:QT_ROOT_DIR 'bin\qmake.exe') -PathType Leaf)) {
+              throw "Qt qmake was not found below $env:QT_ROOT_DIR"
+          }
+
+          $isccCandidates = @(
+              (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),
+              'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
+              'C:\Program Files\Inno Setup 6\ISCC.exe'
+          )
+          if (-not ($isccCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })) {
+              throw 'Inno Setup 6 was not found on the hosted runner.'
+          }
+
+          & (Join-Path $env:QT_ROOT_DIR 'bin\qmake.exe') --version
+
+      - name: Build and package
+        shell: pwsh
+        env:
+          PACKAGE_VERSION: ${{ inputs.version }}
+        run: |
+          $version = $env:PACKAGE_VERSION
+          if ($version -notmatch '^\d+\.\d+\.\d+$') {
+              throw "Version must have the form X.Y.Z, received $version"
+          }
+
+          & .\packaging\build-release-msvc.ps1 `
+              -Version $version `
+              -QtRoot $env:QT_ROOT_DIR `
+              -VsDevCmd $env:VS_DEV_CMD
+          if ($LASTEXITCODE -ne 0) {
+              throw 'MSVC packaging failed.'
+          }
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: Audio-Video-MSVC-${{ inputs.version }}
+          path: |
+            dist/MSVC/Audio-Video-MSVC-Setup-${{ inputs.version }}.exe
+            dist/MSVC/Audio-Video-MSVC-Portable-${{ inputs.version }}.zip
+          if-no-files-found: error
+          retention-days: 7
