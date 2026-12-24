@@ -34,6 +34,12 @@ jobs:
           target: desktop
           arch: win64_msvc2022_64
           modules: qtmultimedia
+          # aqtinstall 3.3.0 cannot read the per-architecture repository
+          # layout used by Qt 6.11 and newer. Use the upstream fix until it
+          # is included in a released aqtinstall version.
+          aqtsource: 'git+https://github.com/miurahr/aqtinstall.git@076e1659807d0b362a3ed684d54c2e9c775eb9c7'
+          py7zrversion: '==1.1.3'
+          extra: '--external 7z'
           cache: true
 
       - name: Locate Visual Studio developer tools
