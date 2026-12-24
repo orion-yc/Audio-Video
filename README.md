@@ -1,8 +1,102 @@
-# Audio-Video 2.0 transport migration
+<div align="center">
 
-The default client now uses HTTPS control APIs, WSS room chat and native LiveKit WebRTC media.
-See [the current configuration and build instructions](README.zh-CN.md).
-The TCP/FRP details below apply only when `[Net] transport=tcp` is explicitly selected.
+# Audio-Video
+
+基于 Qt 的 Windows 实时音视频会议客户端，支持摄像头、桌面共享、语音和房间聊天。
+
+**当前版本：2.0.2 · Windows x64 · MSVC**
+
+[GitHub](https://github.com/orion-yc/Audio-Video) ·
+[中文文档](README.zh-CN.md) ·
+[网络诊断](docs/login-network-diagnostics.md) ·
+[WebRTC 迁移说明](docs/webrtc-migration.md)
+
+</div>
+
+## 项目简介
+
+Audio-Video 是面向小型会议场景的 Windows 桌面客户端。客户端使用 Qt 构建，默认通过 HTTPS API 完成登录、资料和房间管理，通过 WSS 传输聊天消息，通过 LiveKit WebRTC 传输 H.264 视频和 Opus 音频。
+
+项目也保留了 `transport=tcp` 兼容模式，用于连接旧版 TCP/FRP 服务端。客户端、服务端模板和发布脚本分别位于本仓库的客户端源码、`deploy/` 和 `packaging/` 目录中。
+
+## 核心功能
+
+| 能力 | 说明 |
+| --- | --- |
+| 房间会议 | 创建房间、加入房间、成员列表和房间内聊天 |
+| 摄像头视频 | H.264 编码，优先 NVENC，其次尝试 Windows 硬件编码，最后回退到 OpenH264 |
+| 桌面共享 | 支持 720p、1080p、1440p、4K，以及 15/30/60 FPS |
+| 鼠标合成 | 共享桌面时自动将鼠标指针合成到画面 |
+| 语音与系统声音 | 麦克风和 Windows WASAPI loopback 混音后发送 |
+| WebRTC 媒体 | LiveKit C++ SDK 1.13.0，使用预编码 H.264 源和 Opus 音频 |
+| 连接恢复 | 登录、媒体连接、轨道发布和桌面共享停滞检测 |
+| 诊断日志 | 异步记录启动信息、编码器选择、共享阶段耗时和网络统计 |
+| 用户资料 | 注册、昵称、头像和资料修改 |
+
+## 系统架构
+
+```mermaid
+flowchart LR
+    UI[Qt 界面] --> Core[CKernal 核心控制]
+    Core --> API[HTTPS Gateway API]
+    Core --> Chat[WSS 房间聊天]
+    Core --> Capture[摄像头 / DXGI 桌面捕获]
+    Capture --> Encoder[H.264 编码器]
+    Encoder --> RTC[LiveKit WebRTC]
+    Core --> Audio[麦克风 / WASAPI Loopback]
+    Audio --> RTC
+    RTC --> Remote[远端成员]
+```
+
+一次会议的主要流程是：客户端读取 `config.ini`，登录 Gateway，创建或加入房间，建立 LiveKit 媒体会话；视频采集线程将图像交给 H.264 编码线程，编码后的帧进入 LiveKit 预编码视频源，音频则以 48 kHz 单声道 PCM 提交给 LiveKit。
+
+## 快速开始
+
+### 使用发布包
+
+1. 运行 `Audio-Video-MSVC-Setup-<version>.exe` 完成安装，或解压 `Audio-Video-MSVC-Portable-<version>.zip`。
+2. 便携版运行目录中的 `Audio-Video.exe`。
+3. 注册或登录，创建房间或粘贴服务端返回的完整房间号，例如 `room-a1b2c3d4`。
+
+便携版中的 DLL、`config.ini`、级联分类器和许可证文件需要与 `Audio-Video.exe` 保持相对位置不变。
+
+### 从源码构建
+
+在 Windows PowerShell 中执行：
+
+```powershell
+.\packaging\build-release-msvc.ps1 -Version 2.0.2
+```
+
+也可以运行仓库根目录的 `build-latest-msvc.bat`。该批处理会获取并快进 `origin/dev`，然后调用 MSVC 发布构建脚本。
+
+构建完成后，发布文件位于：
+
+```text
+dist\MSVC\Audio-Video-MSVC-Setup-2.0.2.exe
+dist\MSVC\Audio-Video-MSVC-Portable-2.0.2.zip
+```
+
+## 环境要求
+
+- Windows 10 或 Windows 11，64 位
+- Visual Studio 2026 Community 或更高版本，安装“使用 C++ 的桌面开发”和 MSVC x64 工具集
+- Qt 6.11.1 MSVC 2022 64 位，默认路径为 `E:\App\Qt\6.11.1\msvc2022_64`
+- Inno Setup 6（仅生成安装程序时需要）
+- 摄像头和麦克风（参加音视频会议时需要）
+- NVIDIA 显卡不是必需项；没有 NVENC 时会自动选择其他编码后端
+
+项目专用依赖已随仓库提供：
+
+- `third_party\vcpkg\installed\x64-windows`：OpenCV 和 Speex 的头文件、库与运行库
+- `third_party\ffmpeg-master-latest-win64-lgpl-shared`：FFmpeg 头文件、导入库和运行 DLL
+- LiveKit C++ SDK：由 `packaging\install-livekit-sdk.ps1` 下载并校验固定版本
+
+本仓库不包含 `package.json`、`go.mod` 或 `Dockerfile`，因此不使用 Node.js、Go 或 Docker 作为客户端构建入口。
+
+## 安装与配置
+
+客户端读取可执行文件同目录下的 `config.ini`。发布包默认使用 HTTPS + LiveKit WebRTC：
 
 ```ini
 [Net]
@@ -11,162 +105,111 @@ gateway=https://video.onnotify.top
 livekit=wss://video.onnotify.top
 ```
 
-The implementation pins LiveKit C++ SDK 1.13.0, passes the existing H.264 encoder output to
-its pre-encoded source, handles keyframe/rate-control feedback, and sends 48 kHz mixed audio
-through Opus. Native Windows capture and 4K/60 fps still require Windows validation.
-
----
-
-# Audio-Video
-
-[简体中文](README.zh-CN.md) | English
-
-Audio-Video is a Windows desktop client for small real-time video meetings. It combines room-based calls, camera and desktop sharing, voice, profiles, and a lightweight TCP relay protocol in one Qt application.
-
-## Highlights
-
-- Create a room or join one with a room number.
-- Register with an optional nickname and avatar; update the profile later from Settings.
-- Share a camera or desktop and switch between them while in a room.
-- H.264 video with NVIDIA NVENC selected first, Windows Media Foundation hardware encoding second, and an OpenH264 software fallback.
-- The viewer automatically focuses the first remote video stream and restores its media subscriptions after a connection drop.
-- Speex voice transport and a built-in connection-latency indicator.
-- Optional Windows WASAPI loopback capture during desktop sharing, with a choice of the default or a specific active playback device; the system stream is mixed into the existing microphone transport.
-- Desktop sharing lets the presenter choose 720p, 1080p, 1440p, or 4K and 15, 30, or 60 fps. It automatically selects a matching H.264 bitrate up to 72 Mbps; camera capture targets 1920 x 1080 at 60 fps. The delivered quality still depends on the source, GPU, CPU, network, and receiving device.
-
-## Requirements
-
-- Windows 10 or Windows 11, 64-bit
-- Access to a compatible Audio-Video server
-- Camera and microphone permissions for audio/video calls
-- An NVIDIA GPU and current driver are optional. Systems without NVENC automatically use software H.264 encoding.
-
-## Install and Run
-
-Use a release asset when one is available:
-
-1. Run `Audio-Video-Setup-<version>.exe` for a normal per-user installation. Administrator rights are not required by the installer.
-2. Or extract `Audio-Video-Portable-<version>.zip` and run `Audio-Video.exe`. Keep every extracted file and directory together.
-3. Start the client, register or sign in, then create a room or enter an existing room number.
-
-Windows may show an unknown-publisher warning for unsigned builds. This is expected until the release executable is code-signed.
-
-## Server Configuration
-
-The desktop client reads `config.ini` next to `Audio-Video.exe`:
+旧版 TCP 兼容模式使用以下配置：
 
 ```ini
 [Net]
+transport=tcp
 host=8.163.3.67
 port=8000
 ```
 
-Change the endpoint before distribution when the service is deployed elsewhere. The client needs one persistent TCP connection to the configured host and port; make sure the endpoint is reachable from every participant's network.
+客户端默认不持久化密码、JWT 或登录令牌。修改服务地址后，需要确保客户端网络能够访问 Gateway、LiveKit 信令和部署侧要求的媒体端口。
 
-For an Internet-facing deployment, follow [deploy/README.md](deploy/README.md). It documents the supported FRP layout, database credentials, service setup, and firewall boundaries. The current public-client protocol is plaintext TCP, so it should be placed behind a trusted network or a transport layer protected by your deployment.
+## 本地开发
 
-### Server Compatibility
+使用 Qt Creator 打开 `Meeting02.pro`，选择 Qt 6.11.1 MSVC2022 64bit Kit 和 Release 配置，然后执行 qmake、清理和构建。
 
-The server routes room and media packets and does not transcode video. It must forward H.264 payloads unchanged, support the current outer length-prefixed TCP framing, and permit media payloads up to 8 MiB for the 4K sharing option. Custom avatars additionally require the avatar request types `10016` through `10019` and session-token validation on the control connection. Current desktop sharing also uses packet `10023` to request a fresh H.264 key frame after a new viewer has registered.
-
-## Build From Source
-
-Audio-Video supports one build target: 64-bit MSVC. The repository includes the release OpenCV, Speex, and FFmpeg files required to compile and package the client. Build output and debug symbols are intentionally not committed.
-
-### Required Local Toolchain
-
-- Visual Studio 2026 Community or newer, with the Desktop development with C++ workload and the MSVC x64 toolset
-- Qt 6.11.1 MSVC 2022 64-bit at `E:\App\Qt\6.11.1\msvc2022_64`, or pass its location with `-QtRoot`
-- Inno Setup 6 only when generating the installer
-
-Qt and Visual Studio are not stored in this repository. All other project-specific native dependencies are checked in below `third_party`:
-
-- `third_party\vcpkg\installed\x64-windows` — release OpenCV and Speex headers, libraries, and runtime DLLs
-- `third_party\ffmpeg-master-latest-win64-lgpl-shared` — FFmpeg headers, import libraries, and the four runtime DLLs required by the client
-
-After cloning, build the release package from PowerShell:
+常用测试命令：
 
 ```powershell
-.\packaging\build-release-msvc.ps1 -Version 1.1.14
+.\tests\run-network-recovery.ps1
+.\tests\run-gateway-recovery.ps1
+.\tests\run-h264-smoke.ps1 -RequireNvenc
 ```
 
-The generic `build-release.ps1` entry point runs the same MSVC build. Successful builds place only these artifacts in `dist\MSVC`:
+WebRTC 联调工程位于 `tests\webrtc_integration.pro`，脚本为 `tests\run-webrtc-integration.ps1`。该测试会创建临时账号并访问配置的真实 Gateway，运行前请确认测试环境和清理策略。
 
-- `Audio-Video-MSVC-Setup-1.1.14.exe`
-- `Audio-Video-MSVC-Portable-1.1.14.zip`
-
-The H.264 encoder/decoder smoke project is available at [tests/h264codec_smoke.pro](tests/h264codec_smoke.pro).
-
-## Project Layout
+诊断日志默认保存在：
 
 ```text
-include/        Project headers, grouped by AudioApi, VideoApi, netapi, and other modules
-src/            C++ implementations, mirroring the module layout under include/
-AudioApi/       Audio module qmake configuration
-VideoApi/       Video module qmake configuration
-netapi/         Network module qmake configuration
-uiapi/          Shared UI module qmake configuration
-packaging/      Runtime staging, installer script, and release builder
-deploy/         Server, database, and FRP deployment templates
-tests/          Focused codec smoke test
+%APPDATA%\Audio-Video\diagnostics
 ```
 
-## Media Notes
+日志写入使用后台线程，不自动上传，房间界面提供打开诊断日志目录的入口。
 
-H.264 is encoded with NVENC when the runtime can open it. If NVENC cannot be used, the client tries Windows Media Foundation with hardware encoding before falling back to bundled OpenH264. Desktop sharing replaces queued stale frames with the newest frame, so a busy sender preserves responsiveness instead of building delay. The share banner reports real one-second capture, encode, and send FPS plus deliberate frame drops. A stalled capture, encoder, or video channel is recovered automatically, and each new share refreshes video-channel registration. All participants should use a current client version for H.264 video interoperability.
+## 生产部署
 
-High capture settings do not guarantee the same image quality in every call. Desktop resolution is constrained by the shared display, source scaling, local encoding capacity, available upload bandwidth, packet loss, and the receiver's decoding capacity. Close GPU-heavy applications and prefer a stable wired connection for the clearest desktop text.
+### 客户端发布
 
-System sound uses Windows WASAPI loopback on the selected playback endpoint and is mixed into the existing 8 kHz mono Speex voice frames. It is intended for meeting audio and notification sounds rather than high-fidelity music. Loopback captures the endpoint's complete system mix, so use headphones or a separate output endpoint to avoid feeding remote audio back into the meeting.
+使用 `packaging\build-release-msvc.ps1` 生成安装程序和便携包。发布包会整理 Qt、LiveKit、OpenCV、FFmpeg、Speex 和 MSVC 运行库，并附带第三方许可证文件。
 
-## Third-Party Notices
+### 旧版 TCP/FRP 服务端
 
-Release packages include `THIRD_PARTY_NOTICES.txt` and `THIRD_PARTY_LICENSES/FFmpeg-LGPL-3.0.txt`. Preserve these files when redistributing a portable package.
+仓库提供 `deploy\` 下的 FRP 和 systemd 模板，包括：
 
-## Contributing
+- `deploy\meeting-server.service`
+- `deploy\frp\frps.toml.example`
+- `deploy\frp\frpc.toml.example`
+- `deploy\meeting-server.env.example`
+- `deploy\database-hardening.sql`
 
-Please open an issue with the client version, Windows version, server endpoint, reproduction steps, and relevant logs. Keep pull requests focused and avoid committing generated build output from `build-qt6` or `dist`.
+完整的服务端构建、数据库账号、FRP 验证和防火墙边界请阅读 [`deploy/README.md`](deploy/README.md)。当前仓库没有 Dockerfile，也没有 Docker Compose 配置。
 
-## Desktop-sharing key-frame synchronization in 1.1.14
+## 常见问题
 
-Desktop sharing now uses a new dedicated video connection for every room entry, new share, and recovery. Media acknowledgements and disconnect notifications are marshalled to the UI thread and tied to the socket that produced them, so a delayed callback from a retired connection cannot stop a newly authenticated share. When a peer finishes video registration, the matching server sends packet `10023` to active publishers; they immediately produce a new IDR frame. Desktop NVENC encoding is also capped at the selected transport bitrate instead of allowing an oversized constant-quality key-frame burst. Deploy the matching server revision with this client version. Click the latency badge in the upper-left corner to reveal or hide the detailed sharing status.
+<details>
+<summary>启动后提示无法连接或登录超时</summary>
 
-The sender preserves a queued H.264 key frame until it has been written to the
-video channel. Later delta frames may still be replaced to keep latency low,
-but can no longer overwrite the frame a newly joined viewer needs to start
-decoding. The mouse pointer is composited into shared-desktop pixels by default;
-viewers require no extra setting or notification. The room-number dialog uses
-black digits on its input field for reliable readability.
+确认 `config.ini` 中的 `gateway`、`livekit` 或 TCP `host/port` 与服务端部署一致，并检查防火墙、代理和证书。登录请求有总超时限制，详细阶段信息写入诊断日志。
 
-## Desktop-sharing recovery and connection safeguards
+</details>
 
-The default client endpoint is `8.163.3.67:8000`. The previous hostname is
-currently routed through a Cloudflare HTTP proxy and cannot carry this raw TCP
-protocol. Update the adjacent `config.ini` only when the server endpoint changes.
+<details>
+<summary>桌面共享卡顿或文字不清晰</summary>
 
-Media registration supports both server variants. A legacy server begins relay
-after the 10013 / 10014 registration request and sends no response; a newer
-server may additionally return 10021 / 10022. The client opens the channel
-after the registration write and reconnects only if TCP fails or an optional
-matching response explicitly rejects it.
+先查看共享状态中的采集、编码、入队和丢帧数据，再查看 `%APPDATA%\Audio-Video\diagnostics` 中的 RTT、丢包、抖动、实际码率和各阶段 P95。高分辨率共享同时受 GPU、CPU、上行带宽和接收端解码能力影响。
 
-Login has a 20-second overall deadline. Media channels reconnect after TCP
-failure, and replies from older login sessions are ignored. After control
-reauthentication the client explicitly rejoins the previous room; if that room
-no longer exists, the normal join error is shown. Video reconnection resets the
-codec state, and the meeting window shows connection and receive status.
+</details>
 
-The client now asserts the exact layout of registration, room and profile
-packets at build time, preventing a compiler or field-order change from silently
-breaking compatibility with the server.
+<details>
+<summary>没有使用 NVENC</summary>
 
-## Transport security
+确认 NVIDIA 驱动支持 NVENC，并查看启动诊断日志中的编码器检测结果。不可用时客户端会回退到 Windows 硬件编码或 OpenH264 软件编码。
 
-The current protocol is raw TCP and is not protected by TLS. Until a TLS
-certificate and matching server deployment are introduced, run it only over a
-trusted network or VPN and restrict the server firewall to known client IPs.
+</details>
 
-After an MSVC release build, run `tests/run-network-recovery.ps1` to exercise
-registration and login deadlines against the actual client objects using Qt's
-offscreen platform and a local test listener. It never connects to the configured
-production server. This is not a two-client screen-sharing end-to-end test.
+<details>
+<summary>便携版启动缺少 DLL</summary>
+
+请从完整的 ZIP 中解压并保持目录结构，不要只复制 `Audio-Video.exe`。发布脚本会把 Qt、LiveKit、FFmpeg、OpenCV、Speex 和 MSVC 运行库一起放入发布目录。
+
+</details>
+
+## 项目目录
+
+```text
+include/       C++ 头文件，按音频、视频、网络和界面模块分组
+src/           C++ 实现文件，与 include/ 模块结构对应
+AudioApi/      音频模块 qmake 配置
+VideoApi/      视频模块 qmake 配置
+netapi/        网络模块 qmake 配置和 Gateway 客户端
+uiapi/         通用 Qt 界面组件
+tests/         网关、网络恢复、H.264 和 WebRTC 测试
+packaging/     MSVC 构建、LiveKit SDK、运行库整理和安装包脚本
+deploy/        TCP/FRP 服务端部署模板
+docs/          WebRTC 迁移和网络诊断文档
+images/        应用图标和界面资源
+Meeting02.pro  Qt qmake 工程文件
+LICENSE        GNU GPL v3 许可证
+```
+
+## 贡献方式
+
+提交 Issue 时，请附上客户端版本、Windows 版本、复现步骤、使用的传输模式和相关诊断日志信息。提交 Pull Request 时，请保持改动聚焦，说明测试命令和结果，不要提交 `build*`、`dist` 或其他生成文件。
+
+## License
+
+本项目使用 [GNU General Public License v3.0](LICENSE)。
+
+第三方组件遵循各自许可证。发布包中的 `THIRD_PARTY_NOTICES.txt` 和 `THIRD_PARTY_LICENSES/` 需要在重新分发时一并保留。
