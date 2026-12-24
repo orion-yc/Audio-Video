@@ -33,7 +33,7 @@ jobs:
           host: windows
           target: desktop
           arch: win64_msvc2022_64
-          modules: qtmultimedia
+          modules: qtmultimedia qtwebsockets
           # aqtinstall 3.3.0 cannot read the per-architecture repository
           # layout used by Qt 6.11 and newer. Use the upstream fix until it
           # is included in a released aqtinstall version.
