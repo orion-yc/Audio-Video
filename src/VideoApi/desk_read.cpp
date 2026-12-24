@@ -2,19 +2,21 @@
 #include "diagnostics.h"
 
 #include <QCursor>
+#include <QGuiApplication>
+#include <QPixmap>
 #include <QElapsedTimer>
 #include <QPainter>
 #include <QPolygonF>
+#include <utility>
 
 namespace {
 
-void overlayCursor(QImage *image, QScreen *screen, const QPoint &globalCursor)
+void overlayCursor(QImage *image, const QRect &screenGeometry, const QPoint &globalCursor)
 {
-    if (!image || image->isNull() || !screen) {
+    if (!image || image->isNull()) {
         return;
     }
 
-    const QRect screenGeometry = screen->geometry();
     if (screenGeometry.isEmpty() || !screenGeometry.contains(globalCursor)) {
         return;
     }
@@ -45,16 +47,13 @@ void overlayCursor(QImage *image, QScreen *screen, const QPoint &globalCursor)
 } // namespace
 
 Desk_Read::Desk_Read(QObject *parent) : QObject(parent)
-  ,m_deskReadThread(new DeskReadThread)
-  ,m_capturing(false)
-  ,m_frameQueued(false)
-  ,m_maxWidth(DESKTOP_IMAGE_WIDTH)
-  ,m_maxHeight(DESKTOP_IMAGE_HEIGHT)
-  ,m_frameRate(DESKTOP_FRAME_RATE)
+  ,m_worker(new QObject)
   ,m_dxgiCapture(std::make_unique<DxgiDesktopCapture>())
 {
-    m_deskReadThread->setDeskRead( this);
-
+    m_worker->moveToThread(&m_thread);
+    connect(&m_thread, &QThread::finished, m_worker, &QObject::deleteLater);
+    m_thread.setObjectName(QStringLiteral("DesktopCapture"));
+    m_thread.start();
     m_timer = new QTimer(this);
     m_timer->setTimerType(Qt::PreciseTimer);
     connect(m_timer, &QTimer::timeout,
@@ -65,24 +64,23 @@ Desk_Read::Desk_Read(QObject *parent) : QObject(parent)
 Desk_Read::~Desk_Read()
 {
     pause();
-    m_deskReadThread.reset();
+    m_thread.quit();
+    m_thread.wait();
 }
 
 void Desk_Read::start()
 {
-    if (m_capturing.exchange(true)) {
-        return;
-    }
-    m_timer->start(qMax(1, 1000 / m_frameRate.load()));
+    if (m_capturing) return;
+    m_capturing = true;
+    m_timer->start(qMax(1, 1000 / m_frameRate));
+    slot_scheduleFrame();
 }
 
 void Desk_Read::pause()
 {
-    m_capturing.store(false);
+    m_capturing = false;
+    ++m_generation;
     m_timer->stop();
-    // A queued capture task from a disconnected or recreated display must
-    // not leave the producer permanently marked as busy.
-    m_frameQueued.store(false);
 }
 
 void Desk_Read::setCaptureSettings(int maxWidth, int maxHeight, int frameRate)
@@ -93,28 +91,23 @@ void Desk_Read::setCaptureSettings(int maxWidth, int maxHeight, int frameRate)
         return;
     }
 
-    m_maxWidth.store(maxWidth);
-    m_maxHeight.store(maxHeight);
-    m_frameRate.store(frameRate);
-    if (m_capturing.load()) {
-        m_timer->start(qMax(1, 1000 / frameRate));
-    }
+    if (m_limit == QSize(maxWidth, maxHeight) && m_frameRate == frameRate) return;
+    ++m_generation;
+    m_limit = QSize(maxWidth, maxHeight);
+    m_frameRate = frameRate;
+    if (m_capturing) m_timer->start(qMax(1, 1000 / frameRate));
 }
 
 void Desk_Read::setCaptureScreenName(const QString &screenName)
 {
-    QMutexLocker locker(&m_captureScreenMutex);
+    if (m_captureScreenName == screenName) return;
+    ++m_generation;
     m_captureScreenName = screenName;
 }
 
 QScreen *Desk_Read::captureScreen() const
 {
-    QString screenName;
-    {
-        QMutexLocker locker(&m_captureScreenMutex);
-        screenName = m_captureScreenName;
-    }
-
+    const QString &screenName = m_captureScreenName;
     if (!screenName.isEmpty()) {
         const QList<QScreen *> screens = QGuiApplication::screens();
         for (QScreen *screen : screens) {
@@ -128,61 +121,59 @@ QScreen *Desk_Read::captureScreen() const
 
 void Desk_Read::slot_scheduleFrame()
 {
-    if (!m_capturing.load()) {
-        return;
-    }
-
-    // Query the cursor from the GUI thread.  The actual screenshot work runs
-    // in a worker, while the position is atomically carried with that frame.
-    const QPoint cursorPosition = QCursor::pos();
-    m_cursorX.store(cursorPosition.x());
-    m_cursorY.store(cursorPosition.y());
-
-    bool expected = false;
-    if (!m_frameQueued.compare_exchange_strong(expected, true)) {
-        return;
-    }
-    if (!QMetaObject::invokeMethod(m_deskReadThread.get(), "slot_threadReadMore",
-                                   Qt::QueuedConnection)) {
-        m_frameQueued.store(false);
-    }
+    if (!m_capturing || m_frameQueued) return;
+    QScreen *screen = captureScreen();
+    if (!screen) return;
+    // Only value types cross threads. A monitor can disappear during a capture.
+    const FrameRequest request{m_generation, screen->name(), screen->geometry(),
+                               QCursor::pos(), m_limit};
+    m_frameQueued = QMetaObject::invokeMethod(m_worker, [this, request] {
+        captureFrame(request);
+    }, Qt::QueuedConnection);
 }
 
-void Desk_Read::slot_getScreenFrame()
+void Desk_Read::captureFrame(const FrameRequest &request)
 {
-    if (!m_capturing.load()) {
-        m_frameQueued.store(false);
-        return;
-    }
-    // Capture the selected physical screen. Falling back to the primary screen
-    // keeps sharing available if a selected monitor is disconnected mid-call.
-    QScreen *src = captureScreen();
-
-    if (!src) {
-        m_frameQueued.store(false);
-        return;
-    }
     QImage image;
     QElapsedTimer captureTimer;
     captureTimer.start();
     DesktopCaptureTiming captureTiming;
-    // DXGI duplication avoids the compositor round-trip and the QPixmap
-    // conversion used by the legacy fallback. It also lets us reuse the last
-    // desktop image when only the cursor moves.
-    const bool dxgiCaptured = m_dxgiCapture->capture(src->name(), src->geometry(), &image, &captureTiming);
+    const bool dxgiCaptured = m_dxgiCapture->capture(request.screen, request.geometry,
+                                                      &image, &captureTiming);
     const QString backend = dxgiCaptured ? QStringLiteral("dxgi") : QStringLiteral("qscreen");
     if (backend != m_lastCaptureBackend) {
         m_lastCaptureBackend = backend;
         DiagnosticLogger::instance().logEvent(QStringLiteral("desktop_capture_backend"),
                                               {{QStringLiteral("backend"), backend},
-                                               {QStringLiteral("screen"), src->name()}});
+                                               {QStringLiteral("screen"), request.screen}});
     }
     if (!dxgiCaptured) {
-        image = src->grabWindow(0).toImage();
+        // QScreen and QPixmap belong on the GUI thread. Never block the
+        // capture thread waiting for it, including during shutdown.
+        QMetaObject::invokeMethod(this, [this, request, captureTimer] {
+            QScreen *screen = captureScreen();
+            if (request.generation != m_generation || !screen || screen->name() != request.screen
+                    || screen->geometry() != request.geometry) {
+                deliverFrame(request.generation, {});
+                return;
+            }
+            const QImage fallback = screen->grabWindow(0).toImage();
+            DesktopCaptureTiming timing;
+            timing.captureUs = captureTimer.nsecsElapsed() / 1000;
+            QMetaObject::invokeMethod(m_worker, [this, request, fallback, timing] {
+                processFrame(request, fallback, timing);
+            }, Qt::QueuedConnection);
+        }, Qt::QueuedConnection);
+        return;
     }
     captureTiming.captureUs = captureTimer.nsecsElapsed() / 1000;
-    const int maxWidth = m_maxWidth.load();
-    const int maxHeight = m_maxHeight.load();
+    processFrame(request, std::move(image), captureTiming);
+}
+
+void Desk_Read::processFrame(const FrameRequest &request, QImage image, DesktopCaptureTiming captureTiming)
+{
+    const int maxWidth = request.limit.width();
+    const int maxHeight = request.limit.height();
     QElapsedTimer scaleTimer;
     scaleTimer.start();
     if (image.width() > maxWidth || image.height() > maxHeight) {
@@ -195,24 +186,24 @@ void Desk_Read::slot_getScreenFrame()
     // viewers see mouse operations without any extra UI or notification.
     QElapsedTimer mouseTimer;
     mouseTimer.start();
-    overlayCursor(&image, src, QPoint(m_cursorX.load(), m_cursorY.load()));
+    overlayCursor(&image, request.geometry, request.cursor);
     const qint64 mouseUs = mouseTimer.nsecsElapsed() / 1000;
-    if (m_capturing.load() && !image.isNull()) {
+    if (!image.isNull()) {
         DiagnosticLogger::instance().recordCaptureFrame(captureTiming, scaleUs, mouseUs,
                                                          image.width(), image.height());
-        Q_EMIT SIG_screenFrame(image);
     }
-    m_frameQueued.store(false);
+    QMetaObject::invokeMethod(this, [this, generation = request.generation, image] {
+        deliverFrame(generation, image);
+    }, Qt::QueuedConnection);
 }
 
-void DeskReadThread::setDeskRead(Desk_Read *newDeskRead)
+void Desk_Read::deliverFrame(quint64 generation, const QImage &image)
 {
-    m_deskRead = newDeskRead;
-}
-
-void DeskReadThread::slot_threadReadMore()
-{
-    if (m_deskRead) {
-        m_deskRead->slot_getScreenFrame();
+    m_frameQueued = false;
+    if (!m_capturing) return;
+    if (generation != m_generation) {
+        slot_scheduleFrame();
+        return;
     }
+    if (!image.isNull()) Q_EMIT SIG_screenFrame(image);
 }

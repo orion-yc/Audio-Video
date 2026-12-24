@@ -262,10 +262,10 @@ CKernal::CKernal(QObject *parent) : QObject(parent)
     connect(m_videoRead, SIGNAL(SIG_videoFrame(QImage)),
             this, SLOT(slot_sendCameraVideoFrame(QImage)));
 
-    connect(m_deskRead, SIGNAL(SIG_screenFrame(QImage)),
-            this, SLOT(slot_refleshDesktopVideoImage(QImage)), Qt::QueuedConnection);
-    connect(m_deskRead, SIGNAL(SIG_screenFrame(QImage)),
-            this, SLOT(slot_sendDesktopVideoFrame(QImage)), Qt::QueuedConnection);
+    connect(m_deskRead, &Desk_Read::SIG_screenFrame, this, [this](const QImage &frame) {
+        slot_sendDesktopVideoFrame(frame);
+        slot_refleshDesktopVideoImage(frame);
+    });
 
     connect(m_roomDialog, SIGNAL(SIG_audioOpen()),
             this, SLOT(slot_audioOpen()));
@@ -304,6 +304,8 @@ CKernal::CKernal(QObject *parent) : QObject(parent)
             m_videoEncodeThread.get(), &VideoEncodeThread::slot_encodeFrame);
     connect(this, &CKernal::SIG_resetVideoEncoder,
             m_videoEncodeThread.get(), &VideoEncodeThread::slot_reset);
+    connect(this, &CKernal::SIG_requestVideoKeyframe,
+            m_videoEncodeThread.get(), &VideoEncodeThread::slot_requestKeyFrame);
     connect(m_videoEncodeThread.get(), &VideoEncodeThread::SIG_videoEncoded,
             this, &CKernal::slot_sendH264Frame);
     connect(m_videoEncodeThread.get(), &VideoEncodeThread::SIG_encodeFinished,
@@ -435,7 +437,12 @@ void CKernal::slot_destroy()
 
 void CKernal::slot_measureLatency()
 {
-    if (m_useWebRtc) { if (m_gateway && m_loggedIn) m_gateway->ping(); return; }
+    if (m_useWebRtc) {
+        if (m_gateway && !m_loginPending) m_gateway->ping();
+        if (m_roomid && (!m_mediaLatencyClock.isValid() || m_mediaLatencyClock.elapsed() > 5000))
+            m_roomDialog->slot_setLatency(-1, "media");
+        return;
+    }
     // Login owns the only server connection until the main control socket has
     // authenticated. Do not let a probe race the login connection.
     if (!m_loggedIn || m_loginPending) {
@@ -494,12 +501,12 @@ void CKernal::slot_latencyTimeout()
 void CKernal::updateLatencyDisplay(int latencyMs)
 {
     if (m_loginDialog) {
-        m_loginDialog->slot_setLatency(latencyMs);
+        m_loginDialog->slot_setLatency(latencyMs, m_useWebRtc ? "gateway" : "");
     }
     if (m_demoDialog) {
-        m_demoDialog->slot_setLatency(latencyMs);
+        m_demoDialog->slot_setLatency(latencyMs, m_useWebRtc ? "gateway" : "");
     }
-    if (m_roomDialog) {
+    if (m_roomDialog && (!m_useWebRtc || !m_roomid)) {
         m_roomDialog->slot_setLatency(latencyMs);
     }
 }
@@ -1239,6 +1246,7 @@ void CKernal::slot_roomRequestTimeout()
         return;
     }
 
+    if (m_useWebRtc && m_gateway) m_gateway->cancelRoomRequest();
     clearRoomRequest();
     m_demoDialog->slot_setPushButton_enable(true);
     const QString message = request == RoomRequest::Create
@@ -1376,6 +1384,7 @@ void CKernal::slot_setDesktopShareSettings(int width, int height, int frameRate)
     m_deskRead->setCaptureSettings(width, height, frameRate);
 
     if (changed && m_activeVideoSource == VideoSource::Desktop) {
+        m_sendVideoThread->setActiveGeneration(++m_videoStreamGeneration);
         resetDesktopShareStats();
         m_roomDialog->slot_setDesktopSharePending(m_desktopFrameRate, m_desktopBitRate);
         Q_EMIT SIG_resetVideoEncoder();
@@ -1389,6 +1398,7 @@ void CKernal::slot_setDesktopShareScreen(const QString &screenName)
     }
     m_deskRead->setCaptureScreenName(screenName);
     if (m_activeVideoSource == VideoSource::Desktop) {
+        m_sendVideoThread->setActiveGeneration(++m_videoStreamGeneration);
         resetDesktopShareStats();
         m_roomDialog->slot_setDesktopSharePending(m_desktopFrameRate, m_desktopBitRate);
         Q_EMIT SIG_resetVideoEncoder();
@@ -1541,10 +1551,7 @@ void CKernal::stopLocalVideo()
         DiagnosticLogger::instance().stopDesktopShare();
     }
     ++m_videoStreamGeneration;
-    {
-        std::lock_guard<std::mutex> locker(m_pendingDesktopFrameMutex);
-        m_pendingDesktopFrame = QImage();
-    }
+    m_pendingDesktopFrame = QImage();
     m_sendVideoThread->setActiveGeneration(m_videoStreamGeneration);
     Q_EMIT SIG_resetVideoEncoder();
     clearUserVideo(m_userid);
@@ -1714,19 +1721,19 @@ void CKernal::slot_sendVideoFrameData(const QByteArray &ba, quint64 generation,
 void CKernal::queueVideoFrame(const QImage &image, int frameRate, int bitRate,
                               bool desktopContent)
 {
-    if (m_roomid == 0 || image.isNull() || (m_useWebRtc && !m_rtc->canAcceptVideo())) {
-        return;
-    }
+    if (m_roomid == 0 || image.isNull()) return;
 
-    bool expected = false;
-    if (!m_videoEncodeBusy.compare_exchange_strong(expected, true)) {
-        if (desktopContent) {
-            {
-                std::lock_guard<std::mutex> locker(m_pendingDesktopFrameMutex);
-                m_pendingDesktopFrame = image;
-            }
-            m_desktopEncoderDroppedFrames.fetch_add(1);
-        }
+    // Admission and both completion callbacks run on the GUI thread. Keep
+    // only the freshest raw frame before encoding so H.264 references stay intact.
+    const bool waitingForRtc = m_useWebRtc && !m_rtc->canAcceptVideo();
+    if (desktopContent && !m_pendingDesktopFrame.isNull()) {
+        m_pendingDesktopFrame = QImage();
+        m_desktopEncoderDroppedFrames.fetch_add(1);
+        DiagnosticLogger::instance().recordDroppedFrame(waitingForRtc
+                    ? QStringLiteral("desktop_rtc_busy") : QStringLiteral("desktop_encoder_busy"));
+    }
+    if (waitingForRtc || m_videoEncodeBusy.exchange(true)) {
+        if (desktopContent) m_pendingDesktopFrame = image;
         return;
     }
     // LiveKit feedback is useful for camera video, but applying every short
@@ -1807,20 +1814,22 @@ void CKernal::slot_sendH264Frame(QByteArray encoded, int flags, int width, int h
 void CKernal::slot_videoEncodeFinished()
 {
     m_videoEncodeBusy.store(false);
+    drainPendingDesktopFrame();
+}
 
+void CKernal::drainPendingDesktopFrame()
+{
+    if (m_pendingDesktopFrame.isNull() || m_videoEncodeBusy.load() ||
+            m_activeVideoSource != VideoSource::Desktop || !m_roomid ||
+            (m_useWebRtc && !m_rtc->canAcceptVideo())) return;
     QImage pending;
-    {
-        std::lock_guard<std::mutex> locker(m_pendingDesktopFrameMutex);
-        pending = std::move(m_pendingDesktopFrame);
-    }
-    if (!pending.isNull() && m_activeVideoSource == VideoSource::Desktop &&
-            m_roomid != 0) {
-        queueVideoFrame(pending, m_desktopFrameRate, m_desktopBitRate, true);
-    }
+    pending.swap(m_pendingDesktopFrame);
+    queueVideoFrame(pending, m_desktopFrameRate, m_desktopBitRate, true);
 }
 
 void CKernal::resetDesktopShareStats()
 {
+    m_pendingDesktopFrame = QImage();
     m_desktopCapturedFrames.store(0);
     m_desktopEncodedFrames.store(0);
     m_desktopEncoderDroppedFrames.store(0);
@@ -1833,7 +1842,7 @@ void CKernal::resetDesktopShareStats()
     quint64 late = 0;
     quint64 failed = 0;
     m_sendVideoThread->takeDesktopStats(&sent, &replaced, &late, &failed);
-    if (m_useWebRtc) sent = m_webSentFrames.exchange(0);
+    if (m_useWebRtc) m_webQueuedFrames.exchange(0);
 }
 
 void CKernal::slot_updateDesktopShareStats()
@@ -1852,13 +1861,20 @@ void CKernal::slot_updateDesktopShareStats()
     const quint64 encoded = m_desktopEncodedFrames.exchange(0);
     const quint64 encoderDropped = m_desktopEncoderDroppedFrames.exchange(0);
     const quint64 dropped = encoderDropped + replaced + late + failed;
+    if (m_useWebRtc) sent = m_webQueuedFrames.exchange(0);
     m_roomDialog->slot_setDesktopShareRuntimeStats(
                 m_desktopWidth, m_desktopHeight, m_desktopFrameRate,
                 m_desktopBitRate,
                 m_desktopEncoderName.isEmpty() ? QStringLiteral("等待编码器")
                                                 : m_desktopEncoderName,
                 static_cast<int>(captured), static_cast<int>(encoded),
-                static_cast<int>(sent), static_cast<int>(dropped));
+                static_cast<int>(sent), static_cast<int>(dropped), m_useWebRtc);
+
+    if (m_useWebRtc && m_rtc->state() != RtcSession::State::Connected) {
+        m_desktopNoCaptureIntervals = m_desktopNoEncodeIntervals = m_desktopNoSendIntervals = 0;
+        m_roomDialog->slot_setMediaStatus("音视频连接尚未就绪，桌面共享等待连接恢复…");
+        return;
+    }
 
     if (captured == 0) {
         ++m_desktopNoCaptureIntervals;
@@ -1888,8 +1904,12 @@ void CKernal::slot_updateDesktopShareStats()
         Q_EMIT SIG_resetVideoEncoder();
     } else if (m_desktopNoSendIntervals >= kDesktopStallIntervalsBeforeRecovery) {
         m_desktopNoSendIntervals = 0;
+        if (m_useWebRtc) {
+            m_roomDialog->slot_setMediaStatus("LiveKit 视频入队暂停，正在请求关键帧…");
+            Q_EMIT SIG_requestVideoKeyframe();
+            return;
+        }
         m_roomDialog->slot_setMediaStatus("视频通道停滞，正在重新连接…");
-        if (m_useWebRtc) { Q_EMIT SIG_resetVideoEncoder(); return; }
         m_avChannelRegistered[1].store(false);
         if (m_tcpAV[1]) {
             m_tcpAV[1]->CloseNet();
@@ -2398,8 +2418,8 @@ void CKernal::beginControlRecovery()
 
 void CKernal::failLogin()
 {
-    if (m_useWebRtc && m_gateway) m_gateway->logout();
     if (!m_loginPending) return;
+    if (m_useWebRtc && m_gateway) m_gateway->logout();
     m_loginPending = false;
     m_loginRequest.clear();
     m_loginTimeoutTimer->stop();

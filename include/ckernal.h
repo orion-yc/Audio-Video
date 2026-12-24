@@ -90,6 +90,7 @@ signals:
     void SIG_encodeVideoFrame(QImage image, int frameRate, int bitRate,
                               bool desktopContent, quint64 generation);
     void SIG_resetVideoEncoder();
+    void SIG_requestVideoKeyframe();
 public:
     static CKernal* getInstance()
     {
@@ -262,7 +263,8 @@ private:
     bool m_webRegistrationPending = false;
     bool m_webAvatarChanged = false;
     QByteArray m_webAvatar;
-    std::atomic<quint64> m_webSentFrames {0};
+    std::atomic<quint64> m_webQueuedFrames {0};
+    QElapsedTimer m_webKeyframeClock;
     int m_webTargetBitrate = 0;
     QElapsedTimer m_webBitrateClock;
     PFUN                            m_netMap[DEF_PACK_COUNT];
@@ -305,7 +307,6 @@ private:
     std::atomic<quint64>              m_remoteVideoGeneration { 0 };
     std::map<int, std::unique_ptr<H264Decoder>> m_mapIDToVideoDecoder;
     std::atomic_bool                 m_videoEncodeBusy;
-    std::mutex                       m_pendingDesktopFrameMutex;
     QImage                           m_pendingDesktopFrame;
     quint64                          m_videoStreamGeneration;
     VideoSource                      m_activeVideoSource;
@@ -359,7 +360,9 @@ private:
     int                             m_pendingRoomId;
 
     void updateLatencyDisplay(int latencyMs);
+    QElapsedTimer m_mediaLatencyClock;
     void resetDesktopShareStats();
+    void drainPendingDesktopFrame();
     void queueVideoFrame(const QImage &image, int frameRate, int bitRate,
                          bool desktopContent);
 };

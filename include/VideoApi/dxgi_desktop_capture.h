@@ -1,6 +1,7 @@
 #ifndef DXGI_DESKTOP_CAPTURE_H
 #define DXGI_DESKTOP_CAPTURE_H
 
+#include <QElapsedTimer>
 #include <QImage>
 #include <QRect>
 #include <QString>
@@ -38,7 +39,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Texture2D> m_staging;
     QString m_outputName;
     QString m_requestedOutputName;
-    QString m_lastInitFailureName;
+    QElapsedTimer m_initFailure;
     QRect m_requestedGeometry;
     QSize m_size;
     QImage m_lastImage;
