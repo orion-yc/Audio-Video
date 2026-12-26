@@ -62,9 +62,9 @@ void checkRemoteVideo(Check check)
     image.fill(sample);
     check(push(preview, 0), "invalid input does not delay the next valid preview");
     image.fill(Qt::black);
-    const auto small = frames.take(preview);
-    check(small.size() == QSize(80, 40) && small.format() == QImage::Format_ARGB32
-          && small.pixel(79, 39) == sample, "small preview owns its BGRA data without upscaling");
+    const auto smallPreview = frames.take(preview);
+    check(smallPreview.size() == QSize(80, 40) && smallPreview.format() == QImage::Format_ARGB32
+          && smallPreview.pixel(79, 39) == sample, "small preview owns its BGRA data without upscaling");
     image = QImage(1080, 1920, QImage::Format_ARGB32);
     image.fill(Qt::black);
     image.setPixel(4, 4, sample);
