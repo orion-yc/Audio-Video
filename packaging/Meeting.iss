@@ -1,9 +1,11 @@
 #ifndef AppVersion
-#define AppVersion "1.1.14"
+  #define VersionFile FileOpen(AddBackslash(SourcePath) + "..\VERSION.txt")
+  #define AppVersion FileRead(VersionFile)
+  #expr FileClose(VersionFile)
 #endif
 
 #ifndef AppVariant
-  #define AppVariant ""
+  #define AppVariant "-MSVC"
 #endif
 
 #ifndef AppDistribution
@@ -49,7 +51,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加快捷方式："; Flags: unchecked
 
 [Files]
-Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "\config.ini"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceDir}\config.ini"; DestDir: "{app}"; Flags: onlyifdoesntexist
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"

@@ -71,10 +71,7 @@ QStringList gpuNames()
 QVariantMap startupFields()
 {
     QVariantMap fields;
-    fields.insert(QStringLiteral("version"),
-                  QCoreApplication::applicationVersion().isEmpty()
-                      ? QStringLiteral("2.0.0")
-                      : QCoreApplication::applicationVersion());
+    fields.insert(QStringLiteral("version"), QCoreApplication::applicationVersion());
     fields.insert(QStringLiteral("os"), QSysInfo::prettyProductName());
     fields.insert(QStringLiteral("kernel"), QSysInfo::kernelVersion());
     fields.insert(QStringLiteral("architecture"), QSysInfo::currentCpuArchitecture());
@@ -144,8 +141,6 @@ void DiagnosticLogger::initialize()
     if (m_initialized.exchange(true)) {
         return;
     }
-    m_appVersion = QCoreApplication::applicationVersion().isEmpty()
-            ? QStringLiteral("2.0.0") : QCoreApplication::applicationVersion();
     m_startupFields = startupFields();
     m_writerThread = new QThread;
     m_writer = new QObject;

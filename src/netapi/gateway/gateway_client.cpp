@@ -1,4 +1,5 @@
 #include "gateway_client.h"
+#include <QCoreApplication>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QJsonDocument>
@@ -7,6 +8,11 @@
 #include <QNetworkProxy>
 
 namespace {
+QString userAgent() {
+    const QString version = QCoreApplication::applicationVersion();
+    return version.isEmpty() ? QStringLiteral("Audio-Video Qt")
+                             : QStringLiteral("Audio-Video/%1 Qt").arg(version);
+}
 QByteArray json(const QJsonObject &o) { return QJsonDocument(o).toJson(QJsonDocument::Compact); }
 QJsonObject object(const QByteArray &data) { return QJsonDocument::fromJson(data).object(); }
 QString roomPath(const QString &id) { return "/v1/rooms/" + QString::fromLatin1(QUrl::toPercentEncoding(id)); }
@@ -29,7 +35,7 @@ void GatewayClient::request(const QByteArray &method, const QString &path, const
     QUrl url(m_base); url.setPath(path, QUrl::StrictMode);
     QNetworkRequest req(url);
     req.setHeader(QNetworkRequest::ContentTypeHeader, contentType);
-    req.setHeader(QNetworkRequest::UserAgentHeader, "Audio-Video/2.0 Qt");
+    req.setHeader(QNetworkRequest::UserAgentHeader, userAgent());
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     const int timeoutMs = operation == "health" ? 4000 : operation == "login" ? 8000 : 15000;
     req.setTransferTimeout(timeoutMs);
@@ -212,7 +218,7 @@ void GatewayClient::openChat() {
     auto *socket=m_chat;const QString id=m_room;
     QUrl url(m_base);url.setScheme(url.scheme()=="https"?"wss":"ws");url.setPath(roomPath(id)+"/chat");
     QNetworkRequest req(url);req.setRawHeader("Authorization","Bearer "+m_token);
-    req.setHeader(QNetworkRequest::UserAgentHeader,"Audio-Video/2.0 Qt");
+    req.setHeader(QNetworkRequest::UserAgentHeader, userAgent());
     connect(socket,&QWebSocket::textMessageReceived,this,[this,socket,id](const QString &text){
         if(socket!=m_chat||id!=m_room)return;
         const auto msg=object(text.toUtf8());

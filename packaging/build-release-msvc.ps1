@@ -1,12 +1,12 @@
 param(
-    [ValidatePattern('^\d+\.\d+\.\d+$')]
-    [string]$Version = '2.0.2',
+    [string]$Version,
     [string]$QtRoot = 'E:\App\Qt\6.11.1\msvc2022_64',
     [string]$VsDevCmd = 'C:\Program Files\Microsoft Visual Studio\18\Community\Common7\Tools\VsDevCmd.bat',
     [string]$FFmpegRoot = ''
 )
 
 $ErrorActionPreference = 'Stop'
+$Version = & (Join-Path $PSScriptRoot 'get-version.ps1') -Version $Version
 
 $projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 if ([string]::IsNullOrWhiteSpace($FFmpegRoot)) {
@@ -28,8 +28,6 @@ $vcpkgInstalled = Join-Path $projectRoot 'third_party\vcpkg\installed\x64-window
 $ffmpegBin = Join-Path $FFmpegRoot 'bin'
 $ffmpegLicense = Join-Path $FFmpegRoot 'LICENSE.txt'
 $cascadeDir = Join-Path $PSScriptRoot 'cascades'
-$speexDll = Join-Path $vcpkgInstalled 'bin\speex-1.dll'
-$qmake = Join-Path $QtRoot 'bin\qmake.exe'
 $windeployqt = Join-Path $QtRoot 'bin\windeployqt.exe'
 $isccCandidates = @(
     (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),
@@ -46,15 +44,13 @@ function Assert-Tool([string]$Path, [string]$Name) {
 
 function Assert-WithinProject([string]$Path) {
     $resolved = [IO.Path]::GetFullPath($Path)
-    $rootPrefix = $projectRoot.TrimEnd('\') + '\'
+    $rootPrefix = $projectRoot.TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
     if (-not $resolved.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)) {
         throw "Refusing to modify a path outside the project: $resolved"
     }
 }
 
-Assert-Tool $qmake 'MSVC qmake'
 Assert-Tool $windeployqt 'MSVC windeployqt'
-Assert-Tool $VsDevCmd 'Visual Studio developer command script'
 Assert-Tool $ffmpegLicense 'FFmpeg LGPL license'
 if (-not $iscc) {
     throw 'Inno Setup 6 was not found. Install JRSoftware.InnoSetup first.'
@@ -80,17 +76,9 @@ if ($running) {
     throw "Close the running Audio-Video client for version $Version before packaging."
 }
 
-New-Item -ItemType Directory -Force -Path $buildDir, $distDir | Out-Null
-$buildCommand = 'call "{0}" -arch=x64 -host_arch=x64 && "{1}" "{2}" -spec win32-msvc "CONFIG+=release" && nmake /NOLOGO /f Makefile.Release' -f `
-    $VsDevCmd, $qmake, (Join-Path $projectRoot 'Meeting02.pro')
-Push-Location $buildDir
-try {
-    & cmd.exe /d /c $buildCommand
-    if ($LASTEXITCODE -ne 0) { throw 'MSVC release build failed.' }
-}
-finally {
-    Pop-Location
-}
+& (Join-Path $PSScriptRoot 'build-qmake-msvc.ps1') -ProjectFile (Join-Path $projectRoot 'Meeting02.pro') `
+    -BuildDir $buildDir -QtRoot $QtRoot -VsDevCmd $VsDevCmd -Version $Version
+New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 
 Assert-WithinProject $stageDir
 if (Test-Path -LiteralPath $stageDir) {
@@ -159,13 +147,13 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'THIRD_PARTY_NOTICES.txt') -Dest
 
 $requiredFiles = @(
     'Audio-Video.exe', 'config.ini', 'README.txt', 'livekit.dll', 'livekit_ffi.dll', 'Qt6WebSockets.dll', 'Qt6Core.dll', 'Qt6Gui.dll',
-    'Qt6Widgets.dll', 'Qt6Network.dll', 'Qt6Multimedia.dll', 'msvcp140.dll', 'speex-1.dll', 'jpeg62.dll',
+    'Qt6Widgets.dll', 'Qt6Network.dll', 'Qt6Multimedia.dll', 'msvcp140.dll', 'speex-1.dll', 'jpeg62.dll', 'opencv_world4.dll',
     'libpng16.dll', 'libwebp.dll', 'libwebpdecoder.dll', 'libwebpdemux.dll', 'libwebpmux.dll', 'liblzma.dll',
     'tiff.dll', 'turbojpeg.dll', 'z.dll', 'avcodec-63.dll',
     'vcruntime140.dll', 'vcruntime140_1.dll',
     'avutil-61.dll', 'swresample-7.dll', 'swscale-10.dll', 'THIRD_PARTY_NOTICES.txt',
     'THIRD_PARTY_LICENSES\FFmpeg-LGPL-3.0.txt', 'THIRD_PARTY_LICENSES\OpenCV-4.12.0.txt', 'haarcascade_eye.xml',
-    'haarcascade_frontalface_default.xml', 'platforms\qwindows.dll'
+    'haarcascade_frontalface_default.xml', 'platforms\qwindows.dll', 'THIRD_PARTY_LICENSES\LiveKit-Apache-2.0.txt'
 )
 foreach ($relativePath in $requiredFiles) {
     if (-not (Test-Path -LiteralPath (Join-Path $stageDir $relativePath) -PathType Leaf)) {
@@ -183,4 +171,10 @@ if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed.' }
 
 $installer = Join-Path $distDir "$artifactName-Setup-$Version.exe"
 Assert-Tool $installer 'Audio-Video MSVC installer'
-(Get-Item -LiteralPath $installer, $portableZip) | Select-Object FullName, Length, LastWriteTime
+$checksums = Join-Path $distDir "$artifactName-SHA256-$Version.txt"
+$hashes = foreach ($file in @($installer, $portableZip)) {
+    $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
+    "$hash  $([IO.Path]::GetFileName($file))"
+}
+Set-Content -LiteralPath $checksums -Value $hashes -Encoding ascii
+Get-Item -LiteralPath $installer, $portableZip, $checksums | Select-Object FullName, Length, LastWriteTime

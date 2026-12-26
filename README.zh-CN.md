@@ -10,7 +10,7 @@
 - JWT 只保存在内存中；登录密码通过 HTTPS 发送，不再给 HTTP 服务提交旧 TCP 协议的 MD5 字符串。
 - API 和信令使用域名的 443；媒体直达服务器，部署侧仍需放行 TCP 7881、UDP 50000–51000。
 
-Windows 构建：
+Windows 云端打包和可选的 GitHub Release 发布见[手动打包说明](README.md#在-github-actions-手动打包)。本机打包默认读取 `VERSION.txt`，可以通过 `-Version` 覆盖本次版本。
 
 ```powershell
 .\packaging\build-release-msvc.ps1 -Version 2.0.2
@@ -55,8 +55,8 @@ Audio-Video 是一款面向小型实时会议的 Windows 桌面客户端。项�
 
 有发布包时，可任选一种方式使用：
 
-1. 运行 `Audio-Video-Setup-<version>.exe`，按安装向导完成安装。默认按当前用户安装，不需要管理员权限。
-2. 或解压 `Audio-Video-Portable-<version>.zip`，运行 `Audio-Video.exe`。便携版中的所有文件和目录需要保持在一起。
+1. 运行 `Audio-Video-MSVC-Setup-<version>.exe`，按安装向导完成安装。默认按当前用户安装，不需要管理员权限。
+2. 或解压 `Audio-Video-MSVC-Portable-<version>.zip`，运行 `Audio-Video.exe`。便携版中的所有文件和目录需要保持在一起。
 3. 启动客户端后注册或登录，再创建房间或输入房间号加入会议。
 
 未签名的构建在 Windows 中可能出现未知发布者提示；在使用商业代码签名证书之前，这是正常现象。
@@ -98,13 +98,14 @@ Qt 与 Visual Studio 不放入仓库。其余项目专用原生依赖已经提�
 克隆项目后，在 PowerShell 中执行：
 
 ```powershell
-.\packaging\build-release-msvc.ps1 -Version 1.1.14
+.\packaging\build-release-msvc.ps1 -Version 2.0.2
 ```
 
-通用入口 `build-release.ps1` 会执行同一套 MSVC 构建。构建成功后只会在 `dist\MSVC` 中生成：
+通用入口 `build-release.ps1` 会执行同一套 MSVC 构建。可分发文件位于 `dist\MSVC` 目录。
 
-- `Audio-Video-MSVC-Setup-1.1.14.exe`
-- `Audio-Video-MSVC-Portable-1.1.14.zip`
+- `Audio-Video-MSVC-Setup-2.0.2.exe`
+- `Audio-Video-MSVC-Portable-2.0.2.zip`
+- `Audio-Video-MSVC-SHA256-2.0.2.txt`
 
 H.264 编解码的独立冒烟测试工程位于 [tests/h264codec_smoke.pro](tests/h264codec_smoke.pro)。
 

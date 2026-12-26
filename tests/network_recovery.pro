@@ -49,7 +49,7 @@ INCLUDEPATH += \
     ../include/AudioApi \
     ../include/VideoApi
 include(../netapi/netapi.pri)
-include(../MD5/MD5.pri)
+include(../MD5/md5.pri)
 include(../uiapi/uiapi.pri)
 include(../AudioApi/audioapi.pri)
 include(../VideoApi/videoapi.pri)

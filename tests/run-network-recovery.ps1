@@ -6,21 +6,9 @@ param(
 $ErrorActionPreference = 'Stop'
 $project = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $build = Join-Path $project 'build-msvc-tests'
-$qmake = Join-Path $QtRoot 'bin\qmake.exe'
-$testProject = Join-Path $PSScriptRoot 'network_recovery.pro'
+& (Join-Path $project 'packaging\build-qmake-msvc.ps1') -ProjectFile (Join-Path $PSScriptRoot 'network_recovery.pro') `
+    -BuildDir $build -QtRoot $QtRoot -VsDevCmd $VsDevCmd
 $testExecutable = Join-Path $build 'release\network_recovery.exe'
-
-foreach ($path in @($qmake, $VsDevCmd, $testProject)) {
-    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
-        throw "Required test tool was not found: $path"
-    }
-}
-
-New-Item -ItemType Directory -Force -Path $build | Out-Null
-$buildCommand = 'call "{0}" -arch=x64 -host_arch=x64 && cd /d "{1}" && "{2}" "{3}" -spec win32-msvc "CONFIG+=release" && nmake /NOLOGO /f Makefile.Release' -f `
-    $VsDevCmd, $build, $qmake, $testProject
-& cmd.exe /d /c $buildCommand
-if ($LASTEXITCODE -ne 0) { throw 'Network recovery test compilation failed.' }
 
 $runtimePaths = @(
     (Join-Path $QtRoot 'bin'),

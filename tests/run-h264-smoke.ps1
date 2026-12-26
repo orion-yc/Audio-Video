@@ -6,11 +6,9 @@ param(
 $ErrorActionPreference = 'Stop'
 $project = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $build = Join-Path $project 'build-h264-tests'
-New-Item -ItemType Directory -Force -Path $build | Out-Null
-$command = 'call "{0}" -arch=x64 -host_arch=x64 && cd /d "{1}" && "{2}" "{3}" -spec win32-msvc "CONFIG+=release" && nmake /NOLOGO /f Makefile.Release' -f `
-    $VsDevCmd, $build, (Join-Path $QtRoot 'bin\qmake.exe'), (Join-Path $PSScriptRoot 'h264codec_smoke.pro')
-& cmd.exe /d /c $command
-if ($LASTEXITCODE -ne 0) { throw 'H.264 smoke test compilation failed.' }
+& (Join-Path $project 'packaging\build-qmake-msvc.ps1') -ProjectFile (Join-Path $PSScriptRoot 'h264codec_smoke.pro') `
+    -BuildDir $build -QtRoot $QtRoot -VsDevCmd $VsDevCmd
+
 $env:PATH = (Join-Path $QtRoot 'bin') + ';' + (Join-Path $project 'third_party\ffmpeg-master-latest-win64-lgpl-shared\bin') + ';' + $env:PATH
 $env:QT_QPA_PLATFORM = 'offscreen'
 $env:AUDIO_VIDEO_REQUIRE_NVENC = [int][bool]$RequireNvenc

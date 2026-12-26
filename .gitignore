@@ -15,6 +15,7 @@ moc_*.h
 qrc_*.cpp
 ui_*.h
 *_resource.rc
+/audio_video_version.h
 
 # Compiler output and build directories
 *.o

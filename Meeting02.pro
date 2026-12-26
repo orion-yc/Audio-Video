@@ -4,7 +4,12 @@ greaterThan(QT_MAJOR_VERSION, 4): QT += widgets
 
 CONFIG += c++17
 
-VERSION = 2.0.2.0
+isEmpty(APP_VERSION): APP_VERSION = $$cat($$PWD/VERSION.txt, lines)
+VERSION = $${APP_VERSION}.0
+# Track version changes as a header dependency even in incremental local builds.
+versionLine = "$${LITERAL_HASH}define AUDIO_VIDEO_VERSION \"$${APP_VERSION}\""
+!write_file($$OUT_PWD/audio_video_version.h, versionLine): error("Failed to write application version")
+INCLUDEPATH += $$OUT_PWD
 TARGET = Audio-Video
 QMAKE_TARGET_PRODUCT = Audio-Video
 QMAKE_TARGET_DESCRIPTION = Audio-Video conferencing client
@@ -52,7 +57,7 @@ else: unix:!android: target.path = /opt/$${TARGET}/bin
 
 
 include(./netapi/netapi.pri)
-include(./MD5/MD5.pri)
+include(./MD5/md5.pri)
 include(./uiapi/uiapi.pri)
 include(./AudioApi/audioapi.pri)
 include(./VideoApi/videoapi.pri)
