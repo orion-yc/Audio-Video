@@ -5,11 +5,9 @@ param(
 $ErrorActionPreference = 'Stop'
 $project = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $build = Join-Path $project 'build-gateway-tests'
-New-Item -ItemType Directory -Force -Path $build | Out-Null
-$command = 'call "{0}" -arch=x64 -host_arch=x64 && cd /d "{1}" && "{2}" "{3}" -spec win32-msvc "CONFIG+=release" && nmake /NOLOGO /f Makefile.Release' -f `
-    $VsDevCmd, $build, (Join-Path $QtRoot 'bin\qmake.exe'), (Join-Path $PSScriptRoot 'gateway_recovery.pro')
-& cmd.exe /d /c $command
-if ($LASTEXITCODE -ne 0) { throw 'Gateway recovery test compilation failed.' }
+& (Join-Path $project 'packaging\build-qmake-msvc.ps1') -ProjectFile (Join-Path $PSScriptRoot 'gateway_recovery.pro') `
+    -BuildDir $build -QtRoot $QtRoot -VsDevCmd $VsDevCmd
+
 $env:PATH = (Join-Path $QtRoot 'bin') + ';' + $env:PATH
 $exe = Join-Path $build 'release\gateway_recovery.exe'
 $process = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Hidden -PassThru

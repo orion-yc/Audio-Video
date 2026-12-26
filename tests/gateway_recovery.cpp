@@ -32,6 +32,7 @@ void respond(QTcpSocket *socket, int status, const QByteArray &body) {
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    app.setApplicationVersion(QStringLiteral("12.34.56"));
     QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
     QFile report(QCoreApplication::applicationDirPath() + "/results.txt");
     if (!report.open(QIODevice::WriteOnly | QIODevice::Truncate)) return 2;
@@ -46,6 +47,7 @@ int main(int argc, char **argv) {
     gateway.setBaseUrl(QUrl(QString("http://127.0.0.1:%1").arg(server.serverPort())));
     std::function<void(QTcpSocket *, const QByteArray &)> handler;
     int logins = 0, registrations = 0, healthRequests = 0, failures = 0, loggedIn = 0;
+    bool reportedVersion = false;
     QString lastFailure;
     QList<int> latency;
     QList<QVariantMap> diagnostics;
@@ -70,7 +72,10 @@ int main(int argc, char **argv) {
                 if (bytes.size() < headersEnd + 4 + length) return;
                 socket->setProperty("handled", true);
                 const QByteArray path = bytes.left(bytes.indexOf('\r')).split(' ').value(1);
-                if (path == "/v1/auth/login") ++logins;
+                if (path == "/v1/auth/login") {
+                    ++logins;
+                    reportedVersion = bytes.toLower().contains("\r\nuser-agent: audio-video/12.34.56 qt\r\n");
+                }
                 if (path == "/v1/auth/register") ++registrations;
                 if (path == "/healthz") ++healthRequests;
                 if (path == "/v1/me/profile") respond(socket, 200, "{\"id\":7,\"name\":\"test\"}");
@@ -85,6 +90,7 @@ int main(int argc, char **argv) {
     gateway.login("test-phone", "test-password-secret");
     check(waitFor([&] { return loggedIn == 1; }) && logins == 2 && failures == 0,
           "transient login 520 is retried once and succeeds");
+    check(reportedVersion, "gateway requests report the application version");
     int rooms = 0, joined = 0;
     QObject::connect(&gateway, &GatewayClient::roomJoined, &app, [&] { ++joined; });
     handler = [&](QTcpSocket *s, const QByteArray &path) {

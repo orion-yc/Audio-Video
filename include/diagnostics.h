@@ -101,7 +101,6 @@ private:
     std::atomic_bool m_initialized {false};
     mutable std::mutex m_pathMutex;
     QString m_currentPath;
-    QString m_appVersion;
     QVariantMap m_startupFields;
 };
 

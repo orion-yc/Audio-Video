@@ -4,7 +4,7 @@
 
 基于 Qt 的 Windows 实时音视频会议客户端，支持摄像头、桌面共享、语音和房间聊天。
 
-**当前版本：2.0.2 · Windows x64 · MSVC**
+**[默认版本](VERSION.txt) · Windows x64 · MSVC**
 
 [GitHub](https://github.com/orion-yc/Audio-Video) ·
 [中文文档](README.zh-CN.md) ·
@@ -59,29 +59,48 @@ flowchart LR
 3. 注册或登录，创建房间或粘贴服务端返回的完整房间号，例如 `room-a1b2c3d4`。
 
 便携版中的 DLL、`config.ini`、级联分类器和许可证文件需要与 `Audio-Video.exe` 保持相对位置不变。
+安装版覆盖升级时保留已有的 `config.ini`。更新便携版时建议解压到新目录，再复制原来的配置文件。
+
+### 在 GitHub Actions 手动打包
+
+1. 在 [Package Windows MSVC](https://github.com/orion-yc/Audio-Video/actions/workflows/package-msvc.yml) 中点击 **Run workflow**。
+2. 在 **Use workflow from** 选择分支，例如 `dev` 或 `main`。构建使用触发时的提交，重跑同一任务仍使用该提交。
+3. 版本号留空时使用所选提交的 [VERSION.txt](VERSION.txt)。临时指定 `X.Y.Z` 可覆盖本次构建版本，每段范围为 0 到 65535，不能带前导零。仓库文件保持不变。
+4. 默认只上传保留 7 天的 Artifact。**勾选发布后会公开创建 GitHub Release 和 `vX.Y.Z` 标签**，使用本次通过测试的文件。已有标签会阻止发布，仍可下载 Artifact。
+
+已经登录 GitHub CLI 的用户也可以在仓库目录手动打包开发版。
+
+```bash
+gh workflow run package-msvc.yml --ref dev
+```
+
+工作流缓存 Qt 和 LiveKit 压缩包，使用 jom 并行编译，并运行本地网关恢复、H.264 编解码和网络恢复测试。打包后还会检查两个版本的启动、文件版本和覆盖安装时的配置保留情况。真实 WebRTC 联调需另外执行。
 
 ### 从源码构建
 
-在 Windows PowerShell 中执行：
+Windows PowerShell 下直接运行脚本会使用 `VERSION.txt`，也可以显式传入版本号。
 
 ```powershell
 .\packaging\build-release-msvc.ps1 -Version 2.0.2
 ```
 
-也可以运行仓库根目录的 `build-latest-msvc.bat`。该批处理会获取并快进 `origin/dev`，然后调用 MSVC 发布构建脚本。
+也可以运行仓库根目录的 `build-latest-msvc.bat`。该批处理会获取并快进 `origin/dev`，然后调用 MSVC 发布构建脚本。若 `PATH` 中有 `jom.exe`，构建和测试会使用它并行编译，否则使用 `nmake`。
 
 构建完成后，发布文件位于：
 
 ```text
 dist\MSVC\Audio-Video-MSVC-Setup-2.0.2.exe
 dist\MSVC\Audio-Video-MSVC-Portable-2.0.2.zip
+dist\MSVC\Audio-Video-MSVC-SHA256-2.0.2.txt
 ```
+
+将下载的三个文件放在同一目录，在 Git Bash 或 Linux 中运行 `sha256sum -c Audio-Video-MSVC-SHA256-2.0.2.txt`，检查 EXE 和 ZIP。其他版本请替换命令中的版本号。
 
 ## 环境要求
 
 - Windows 10 或 Windows 11，64 位
 - Visual Studio 2026 Community 或更高版本，安装“使用 C++ 的桌面开发”和 MSVC x64 工具集
-- Qt 6.11.1 MSVC 2022 64 位，默认路径为 `E:\App\Qt\6.11.1\msvc2022_64`
+- Qt 6.11.1 MSVC 2022 64 位，包含 Qt Multimedia 和 Qt WebSockets，默认路径为 `E:\App\Qt\6.11.1\msvc2022_64`
 - Inno Setup 6（仅生成安装程序时需要）
 - 摄像头和麦克风（参加音视频会议时需要）
 - NVIDIA 显卡不是必需项；没有 NVENC 时会自动选择其他编码后端
@@ -125,8 +144,10 @@ port=8000
 ```powershell
 .\tests\run-network-recovery.ps1
 .\tests\run-gateway-recovery.ps1
-.\tests\run-h264-smoke.ps1 -RequireNvenc
+.\tests\run-h264-smoke.ps1
 ```
+
+需要验证 NVIDIA 硬件编码时，给 `run-h264-smoke.ps1` 添加 `-RequireNvenc`。
 
 WebRTC 联调工程位于 `tests\webrtc_integration.pro`，脚本为 `tests\run-webrtc-integration.ps1`。该测试会创建临时账号并访问配置的真实 Gateway，运行前请确认测试环境和清理策略。
 
