@@ -251,7 +251,7 @@ private:
     void webLogin(const QString &phone, const QString &password, bool registrationLogin = false);
     void webRegister(const QString &phone, const QString &password, const QString &name,
                      int icon, const QByteArray &avatar, bool avatarChanged);
-    void webJoinRoom();
+    void webJoinRoom(const QString &selectedId = {});
     void removeWebParticipant(int id);
     bool m_useWebRtc = true;
     QString m_gatewayUrl = QStringLiteral("https://video.onnotify.top");

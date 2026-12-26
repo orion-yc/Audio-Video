@@ -13,7 +13,8 @@ Keep the DLLs, plugins, cascade files and license files with the application.
 
 Updates
 -------
-The lobby checks this project's stable GitHub Releases once a day by default.
+Open Settings to see your version or check for updates. By default, the app
+checks this project's stable GitHub Releases once a day after sign-in.
 Clear the daily check box to use manual checks only. Downloading requires a
 click. The client checks file size and SHA-256 before offering to launch an
 installer or opening the download folder for a portable ZIP. Joining a room
@@ -28,7 +29,10 @@ transport=webrtc
 gateway=https://video.onnotify.top
 livekit=wss://video.onnotify.top
 
-Sign in, create a room or paste the complete room ID (such as room-xxxxxxxx).
+Sign in to create a room, browse current rooms or paste the complete room ID
+(such as room-xxxxxxxx). On gateways supporting GET /v1/rooms, all signed-in
+users can see room IDs, occupancy and capacity. Select Join to enter. The
+directory refreshes every 15 seconds while open and shows up to 50 rooms per page.
 Allow desktop apps to access the camera and microphone in Windows privacy
 settings. Headphones help avoid echo when sharing system audio.
 

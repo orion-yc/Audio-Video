@@ -1,5 +1,6 @@
 #include "ckernal.h"
 #include "gateway_client.h"
+#include "room_directory.h"
 #include "rtc_session.h"
 #include "diagnostics.h"
 #include "userprofiledialog.h"
@@ -16,6 +17,13 @@ int userId(const QString &identity) {
 }
 void CKernal::setupWebRtc() {
     m_gateway=new GatewayClient(this);m_gateway->setBaseUrl(QUrl(m_gatewayUrl));
+    m_demoDialog->enableRoomDirectory();
+    auto *directory = m_demoDialog->roomDirectory();
+    connect(directory, &RoomDirectory::pageRequested, m_gateway, &GatewayClient::listRooms);
+    connect(directory, &RoomDirectory::requestCancelled, m_gateway, &GatewayClient::cancelRoomList);
+    connect(directory, &RoomDirectory::joinRequested, this, &CKernal::webJoinRoom);
+    connect(m_gateway, &GatewayClient::roomsReceived, directory, &RoomDirectory::setRooms);
+    connect(m_gateway, &GatewayClient::roomLeft, directory, &RoomDirectory::refresh);
     m_rtc=new RtcSession(this);
     m_roomAudio = std::make_unique<RoomAudio>();
     m_audioRead->setPcmMode(true);m_systemAudioRead->setSampleRate(48000);
@@ -45,6 +53,7 @@ void CKernal::setupWebRtc() {
         m_loginDialog->slot_setLoginPending(false);m_userid=static_cast<int>(id);m_name=name;m_loggedIn=true;
         if (m_webRegistration) m_webRegistration->userId = id;
         m_demoDialog->slot_setInfo(m_name, m_userIconId);
+        m_setUserDialog->beginUserSession(m_userIconId, m_name);
         m_loginDialog->hide();m_demoDialog->showNormal();
     });
     connect(m_gateway, &GatewayClient::registered, this, [this] {
@@ -102,6 +111,7 @@ void CKernal::setupWebRtc() {
         }
         m_roomAudio->start();
         m_webRoomName = id;
+        m_demoDialog->collapseRoomDirectory();
         slot_setJoinedRoom(1);
     });
     connect(m_gateway,&GatewayClient::chatSent,this,[this](const QString &text){
@@ -115,17 +125,29 @@ void CKernal::setupWebRtc() {
         m_roomDialog->slot_appendChatMessage(id,p==m_mapIDToUserShow.end()?QString::number(id):p->second->m_name,text,false);
     });
     connect(m_gateway,&GatewayClient::failed,this,[this](const QString &op,const QString &detail){
+        if (op == "rooms") {
+            m_demoDialog->roomDirectory()->showError(detail);
+            return;
+        }
         if(op=="avatar-fetch"||op=="health"||op=="leave")return;
         if(op=="login"||op=="register"){
             m_loginPending=false;m_loginDeadline->stop();m_loginTimeoutTimer->stop();m_loginDialog->slot_setLoginPending(false);
         }
         if (op == "register" || op == "login" || op == "profile") clearWebDraft();
-        if(op=="room"){clearRoomRequest();m_demoDialog->slot_setPushButton_enable(true);}
+        if (op == "room") {
+            clearRoomRequest();
+            m_demoDialog->slot_setPushButton_enable(true);
+            QMessageBox::warning(m_demoDialog, QStringLiteral("无法进入房间"), detail);
+            return;
+        }
         QMessageBox::warning(m_roomid?static_cast<QWidget*>(m_roomDialog):static_cast<QWidget*>(m_loginDialog),QStringLiteral("连接提示"),detail);
     });
     connect(m_gateway,&GatewayClient::sessionExpired,this,[this]{
         clearWebDraft();
+        m_demoDialog->collapseRoomDirectory();
         slot_quitRoom();m_rtc->stop();m_loggedIn=false;m_userid=0;
+        m_demoDialog->slot_setPushButton_enable(true);
+        m_setUserDialog->hide();
         m_demoDialog->hide();m_loginDialog->showNormal();
         QMessageBox::information(m_loginDialog,QStringLiteral("提示"),QStringLiteral("登录已过期，请重新登录"));
     });
@@ -203,6 +225,7 @@ void CKernal::webLogin(const QString &phone, const QString &password, bool regis
 {
     if (m_loginPending) return;
     if (!registrationLogin) clearWebDraft();
+    m_demoDialog->collapseRoomDirectory();
     if(m_roomid)slot_quitRoom();
     m_userAvatar=QImage();m_userFeeling.clear();m_userIconId=5;
     m_loggedIn=false;m_userid=0;m_loginPending=true;m_loginDeadline->start();m_loginDialog->slot_setLoginPending(true);
@@ -214,12 +237,19 @@ void CKernal::webRegister(const QString &phone,const QString &password,const QSt
     m_webRegistration = WebRegistration{phone, password, name, icon, avatar, changed};
     m_gateway->registerUser(phone,password,name);
 }
-void CKernal::webJoinRoom(){
-    if(m_roomid||m_roomRequest!=RoomRequest::None)return;
-    bool ok=false;
-    const QString id=QInputDialog::getText(m_demoDialog,QStringLiteral("加入房间"),QStringLiteral("房间号（例如 room-a1b2c3d4）"),QLineEdit::Normal,QString(),&ok).trimmed();
-    if(!ok||id.isEmpty())return;
-    beginRoomRequest(RoomRequest::Join);m_gateway->joinRoom(id);
+void CKernal::webJoinRoom(const QString &selectedId)
+{
+    if (m_roomid || m_roomRequest != RoomRequest::None || !hasAuthenticatedControlConnection()) return;
+    QString id = selectedId;
+    if (id.isEmpty()) {
+        bool ok = false;
+        id = QInputDialog::getText(m_demoDialog, QStringLiteral("加入房间"),
+                                   QStringLiteral("房间号（例如 room-a1b2c3d4）"),
+                                   QLineEdit::Normal, QString(), &ok).trimmed();
+        if (!ok || id.isEmpty() || !hasAuthenticatedControlConnection()) return;
+    }
+    beginRoomRequest(RoomRequest::Join);
+    m_gateway->joinRoom(id);
 }
 void CKernal::removeWebParticipant(int id){
     if(id<=0||id==m_userid)return;

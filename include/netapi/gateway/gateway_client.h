@@ -2,12 +2,21 @@
 #include <QObject>
 #include <QNetworkAccessManager>
 #include <QJsonObject>
+#include <QList>
 #include <QUrl>
 #include <QTimer>
 #include <QWebSocket>
 #include <QSet>
 #include <QVariantMap>
 #include <functional>
+
+struct RoomSummary {
+    QString id;
+    int memberCount = 0;
+    int capacity = 0;
+    bool joined = false;
+};
+Q_DECLARE_METATYPE(RoomSummary)
 
 // HTTPS control plane. Session JWTs stay in memory and are never written to config.ini.
 class GatewayClient : public QObject {
@@ -25,10 +34,13 @@ public:
     void updateProfile(const QString &name, int icon, const QString &feeling);
     void uploadAvatar(const QByteArray &jpeg);
     void fetchAvatar(qint64 userId);
+    void listRooms(const QString &cursor = {});
+    void cancelRoomList();
     void createRoom();
     void joinRoom(const QString &id);
     void cancelRoomRequest();
     void leaveRoom();
+    bool leavePending() const { return m_leaveReply != nullptr; }
     void sendChat(const QString &message);
     void logout();
     void ping();
@@ -39,7 +51,9 @@ signals:
     void profileSaved();
     void avatarReceived(qint64 id, QByteArray jpeg);
     void avatarSaved();
+    void roomsReceived(QList<RoomSummary> rooms, QString nextCursor);
     void roomJoined(QString id, QString liveKitToken);
+    void roomLeft();
     void chatReceived(qint64 sender, QString message);
     void chatSent(QString message);
     void failed(QString operation, QString message);
@@ -55,7 +69,10 @@ private:
     QWebSocket *m_chat = nullptr;
     QTimer m_chatRetry;
     QNetworkReply *m_roomReply = nullptr;
+    QNetworkReply *m_leaveReply = nullptr;
     quint64 m_roomGeneration = 0;
+    QNetworkReply *m_roomListReply = nullptr;
+    quint64 m_roomListGeneration = 0;
     quint64 m_avatarVersion = 0;
     QNetworkAccessManager m_http;
     QNetworkAccessManager m_healthHttp;

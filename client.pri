@@ -25,6 +25,7 @@ include(VideoApi/videoapi.pri)
     $$PWD/src/web_client.cpp \
     $$PWD/src/logindialog.cpp \
     $$PWD/src/demodialog.cpp \
+    $$PWD/src/room_directory.cpp \
     $$PWD/src/roomdialog.cpp \
     $$PWD/src/setuserdialog.cpp \
     $$PWD/src/userprofiledialog.cpp \
@@ -37,6 +38,7 @@ include(VideoApi/videoapi.pri)
     $$PWD/include/ckernal.h \
     $$PWD/include/diagnostics.h \
     $$PWD/include/demodialog.h \
+    $$PWD/include/room_directory.h \
     $$PWD/include/logindialog.h \
     $$PWD/include/roomdialog.h \
     $$PWD/include/setuserdialog.h \

@@ -14,7 +14,6 @@
 #include <QStandardPaths>
 #include <QTimer>
 #include <QToolButton>
-#include <QVBoxLayout>
 
 namespace {
 constexpr int MaxMetadata = 1024 * 1024;
@@ -29,23 +28,18 @@ QNetworkRequest requestFor(const QUrl &url)
 }
 }
 
-ReleaseUpdater::ReleaseUpdater(QToolButton *button, QWidget *panel)
-    : QObject(panel), m_button(button), m_status(new QLabel(panel)),
-      m_automatic(new QCheckBox("每天自动检查 GitHub 稳定版", panel)),
+ReleaseUpdater::ReleaseUpdater(QToolButton *button, QLabel *version, QLabel *status, QCheckBox *automatic)
+    : QObject(button), m_button(button), m_status(status), m_automatic(automatic),
       m_settings(QSettings::IniFormat, QSettings::UserScope, "Audio-Video", "Updates")
 {
     const QDir app(QCoreApplication::applicationDirPath());
     m_portable = !app.exists("unins000.exe") || !app.exists("unins000.dat");
-    auto *layout = new QVBoxLayout(panel);
-    layout->setContentsMargins(24, 12, 24, 18);
-    layout->addStretch();
-    auto *version = new QLabel(QString("Audio-Video %1 · %2")
-        .arg(QCoreApplication::applicationVersion(), m_portable ? "便携版" : "安装版"), panel);
-    layout->addWidget(version);
-    m_status->setTextFormat(Qt::PlainText);
-    m_status->setWordWrap(true);
-    layout->addWidget(m_status);
-    layout->addWidget(m_automatic);
+    version->setText(QString("Audio-Video %1 · %2")
+        .arg(QCoreApplication::applicationVersion(), m_portable ? "便携版" : "安装版"));
+    const auto last = m_settings.value("lastCheck", 0).toLongLong();
+    m_status->setText(last > 0
+        ? QString("上次检查 %1").arg(QDateTime::fromSecsSinceEpoch(last).toString("yyyy-MM-dd HH:mm"))
+        : QStringLiteral("尚未检查更新"));
     m_automatic->setChecked(m_settings.value("automatic", true).toBool());
     connect(m_automatic, &QCheckBox::toggled, this, [this](bool enabled) {
         m_settings.setValue("automatic", enabled);
@@ -54,6 +48,7 @@ ReleaseUpdater::ReleaseUpdater(QToolButton *button, QWidget *panel)
     resetButton();
     connect(m_button, &QToolButton::clicked, this, [this] {
         if (m_reply) cancel();
+        else if (!m_readyPath.isEmpty()) openDownload();
         else if (m_update.bytes) download();
         else check(false);
     });
@@ -78,14 +73,18 @@ void ReleaseUpdater::checkOnShow()
 
 void ReleaseUpdater::setPaused(bool paused)
 {
+    if (m_paused == paused) return;
     m_paused = paused;
     m_button->setEnabled(!paused);
     if (paused && m_reply) cancel();
+    else resetButton();
 }
 
 void ReleaseUpdater::resetButton()
 {
-    m_button->setText(m_update.bytes ? QString("下载 %1").arg(m_update.version) : QStringLiteral("检查更新"));
+    if (m_paused) m_button->setText("更新已暂停");
+    else if (!m_readyPath.isEmpty()) m_button->setText(m_portable ? "打开目录" : "安装更新");
+    else m_button->setText(m_update.bytes ? QString("下载 %1").arg(m_update.version) : QStringLiteral("检查更新"));
 }
 
 void ReleaseUpdater::cancel()
@@ -189,17 +188,27 @@ void ReleaseUpdater::download()
             m_status->setText("下载或 SHA-256 校验失败，未应用更新。请重新检查。");
             return;
         }
-        finishDownload();
+        // Saving a profile hides settings, but must not lose a verified download.
+        m_readyPath = m_file.fileName();
+        m_status->setText(QString("版本 %1 已下载并通过 SHA-256 校验").arg(m_update.version));
+        m_status->setToolTip(QDir::toNativeSeparators(m_readyPath));
+        resetButton();
+        openDownload();
     });
 }
 
-void ReleaseUpdater::finishDownload()
+void ReleaseUpdater::openDownload()
 {
-    resetButton();
-    const auto path = m_file.fileName();
-    const auto folder = QFileInfo(path).absolutePath();
-    m_status->setText(QString("校验通过，已保存到 %1").arg(QDir::toNativeSeparators(path)));
     if (m_paused || !m_button->isVisible()) return;
+    const auto path = m_readyPath;
+    if (!QFileInfo(path).isFile()) {
+        m_readyPath.clear();
+        m_status->setToolTip({});
+        m_status->setText("未找到更新文件，请重新下载。");
+        resetButton();
+        return;
+    }
+    const auto folder = QFileInfo(path).absolutePath();
     if (!m_portable && QMessageBox::question(m_button, "更新 Audio-Video",
             QString("版本 %1 已通过 SHA-256 校验。现在退出并启动安装程序吗？").arg(m_update.version),
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes) {
@@ -210,7 +219,10 @@ void ReleaseUpdater::finishDownload()
         QCryptographicHash hash(QCryptographicHash::Sha256);
         if (!installer.open(QIODevice::ReadOnly) || !hash.addData(&installer)
             || !m_update.matches(installer.size(), hash.result())) {
+            m_readyPath.clear();
+            m_status->setToolTip({});
             m_status->setText("安装程序已更改，请重新下载。");
+            resetButton();
             return;
         }
         if (QProcess::startDetached(path, {}, folder)) {

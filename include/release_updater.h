@@ -14,7 +14,7 @@ class QToolButton;
 class ReleaseUpdater final : public QObject {
     Q_OBJECT
 public:
-    ReleaseUpdater(QToolButton *button, QWidget *panel);
+    ReleaseUpdater(QToolButton *button, QLabel *version, QLabel *status, QCheckBox *automatic);
     ~ReleaseUpdater() override;
     void checkOnShow();
     void setPaused(bool paused);
@@ -25,7 +25,7 @@ private:
     void download();
     void cancel();
     void resetButton();
-    void finishDownload();
+    void openDownload();
 
     QToolButton *m_button;
     QLabel *m_status;
@@ -35,6 +35,7 @@ private:
     QNetworkReply *m_reply = nullptr;
     ReleaseUpdate m_update;
     QSaveFile m_file;
+    QString m_readyPath;
     QCryptographicHash m_hash{QCryptographicHash::Sha256};
     bool m_portable = true;
     bool m_paused = false;

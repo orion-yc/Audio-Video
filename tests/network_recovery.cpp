@@ -26,6 +26,7 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QCheckBox>
+#include <QLineEdit>
 #include <QMenu>
 #include <QTemporaryDir>
 #include <QComboBox>
@@ -38,6 +39,8 @@
 #include "appstyle.h"
 #include "ckernal.h"
 #include "gateway_client.h"
+#include "room_directory.h"
+#include <QTableWidget>
 #include "rtc_session.h"
 #include "release_update_checks.h"
 #include "remote_video_checks.h"
@@ -339,8 +342,116 @@ int NetworkRecoveryTest::run(int argc, char **argv)
     check(button && button->isEnabled() && button->text() == QString::fromUtf8("登录"),
           "total timeout restores login button");
 
+    auto *updateButton = kernel->m_setUserDialog->findChild<QAbstractButton*>("pb_update");
+    auto *setup = kernel->m_demoDialog->findChild<QPushButton*>("pb_setup");
+    auto *viewRooms = kernel->m_demoDialog->findChild<QAbstractButton*>("pb_rooms");
+    check(setup && updateButton && !kernel->m_demoDialog->findChild<QAbstractButton*>("pb_update"),
+          "manual update belongs to settings only");
+    setup->click();
+    auto *daily = kernel->m_setUserDialog->findChild<QCheckBox*>("cb_autoUpdate");
+    auto *version = kernel->m_setUserDialog->findChild<QLabel*>("lb_updateVersion");
+    check(updateButton->isVisible() && daily && daily->isVisible() && !daily->isChecked()
+          && version && version->text().contains("Audio-Video"),
+          "settings shows version and stored automatic update preference");
+    kernel->m_setUserDialog->hide();
+    check(viewRooms && !viewRooms->isEnabled(), "legacy TCP keeps room entry without directory requests");
+
+    {
+        SetUserDialog profile;
+        profile.slot_setInfo(4, "Guest", "Online");
+        auto *avatars = profile.findChild<QComboBox*>("cbx_icon");
+        auto *name = profile.findChild<QLineEdit*>("le_name");
+        auto *save = profile.findChild<QPushButton*>("pb_commit");
+        check(avatars && avatars->count() == 36 && avatars->currentIndex() == 4 && name && save,
+              "profile controls remain available in settings");
+        int saves = 0;
+        QObject::connect(&profile, &SetUserDialog::SIG_userSetCommit, &profile,
+                         [&](int icon, const QString &nickname, const QString &feeling,
+                             const QByteArray &data, bool changed) {
+            ++saves;
+            check(icon == 6 && nickname == "Guest 2" && feeling == "Online"
+                  && data.isEmpty() && !changed, "settings saves selected avatar and profile details");
+        });
+        avatars->setCurrentIndex(6);
+        name->setText("Guest 2");
+        save->click();
+        check(saves == 1, "one click submits the profile once");
+        profile.beginUserSession(3, "Next");
+        check(avatars->currentIndex() == 3 && name->text() == "Next"
+              && profile.findChild<QLineEdit*>("le_feeling")->text().isEmpty(),
+              "settings clears the prior profile while loading a new account");
+    }
+    {
+        demoDialog lobby;
+        lobby.enableRoomDirectory();
+        auto *toggle = lobby.findChild<QAbstractButton*>("pb_rooms");
+        auto *directory = lobby.roomDirectory();
+        auto *table = directory->findChild<QTableWidget*>("roomList");
+        auto *status = directory->findChild<QLabel*>("lb_roomsStatus");
+        auto *refresh = directory->findChild<QPushButton*>("pb_roomsRefresh");
+        auto *previous = directory->findChild<QPushButton*>("pb_roomsPrevious");
+        auto *next = directory->findChild<QPushButton*>("pb_roomsNext");
+        QStringList requested, selected;
+        int cancelled = 0;
+        QObject::connect(directory, &RoomDirectory::pageRequested, &lobby,
+                         [&](const QString &after) { requested.append(after); });
+        QObject::connect(directory, &RoomDirectory::joinRequested, &lobby,
+                         [&](const QString &id) { selected.append(id); });
+        QObject::connect(directory, &RoomDirectory::requestCancelled, &lobby, [&] { ++cancelled; });
+        lobby.show();
+        check(toggle && table && status && refresh && previous && next && requested.isEmpty()
+              && !directory->isVisible(), "lobby only requests a list on demand");
+        toggle->click();
+        directory->refresh();
+        check(directory->isVisible() && requested.size() == 1 && requested.first().isEmpty()
+              && !refresh->isEnabled(), "opening the directory starts one request");
+        const QList<RoomSummary> rooms = {{"room-a", 1, 6, false}, {"room-b", 6, 6, false},
+                                          {"room-c", 6, 6, true}};
+        directory->setRooms(rooms, "room-c");
+        check(table->isVisible() && table->rowCount() == 3 && table->item(0, 0)->text() == "room-a"
+              && table->item(0, 1)->text() == "1 / 6" && next->isEnabled() && !previous->isEnabled(),
+              "directory displays room IDs, occupancy and navigation");
+        const auto action = [table](int row) { return qobject_cast<QPushButton*>(table->cellWidget(row, 2)); };
+        check(action(0) && action(0)->isEnabled() && !action(1)->isEnabled() && action(2)->isEnabled(),
+              "full rooms only allow rejoining members");
+        action(0)->click();
+        action(1)->click();
+        check(selected == QStringList{"room-a"}, "click joins the selected room without prompting again");
+        lobby.slot_setPushButton_enable(false);
+        check(!action(0)->isEnabled() && !action(2)->isEnabled(), "busy lobby blocks duplicate joins");
+        lobby.slot_setPushButton_enable(true);
+        directory->setRooms(rooms, "room-c");
+        next->click();
+        check(requested.last() == "room-c" && table->rowCount() == 0, "next page uses server cursor");
+        directory->setRooms({{"room-d", 2, 4, false}}, {});
+        check(previous->isEnabled() && !next->isEnabled(), "last page offers backward navigation");
+        previous->click();
+        check(requested.last().isEmpty(), "previous page restores cursor");
+        directory->setRooms(rooms, {});
+        refresh->click();
+        directory->showError("Unavailable");
+        check(!table->rowCount() && status->isVisible() && status->text() == "Unavailable"
+              && refresh->isEnabled(), "failed refresh clears stale actions and permits retry");
+        refresh->click();
+        directory->setRooms({}, {});
+        check(!table->isVisible() && !status->text().isEmpty() && !next->isVisible(),
+              "empty directory gives guidance without pagination");
+        refresh->click();
+        toggle->click();
+        const int requestsAtClose = requested.size();
+        directory->setRooms(rooms, {});
+        directory->refresh();
+        check(cancelled == 1 && !table->rowCount() && requested.size() == requestsAtClose,
+              "collapsed directory cancels requests, stops polling and discards late results");
+        toggle->click();
+        directory->setRooms(rooms, {});
+        lobby.hide();
+        check(cancelled == 2 && !table->rowCount(), "hiding the lobby discards room details");
+    }
+
     kernel->m_useWebRtc = true;
     kernel->setupWebRtc();
+    check(viewRooms->isEnabled(), "WebRTC enables the live room directory");
     kernel->m_gateway->setBaseUrl(QUrl(QString("http://127.0.0.1:%1").arg(server.serverPort())));
     RtcSession::Config invalid;
     invalid.gatewayUrl = QUrl("wss://bad.example:0");
@@ -351,7 +462,6 @@ int NetworkRecoveryTest::run(int argc, char **argv)
     check(!kernel->m_rtc->start(invalid), "empty media token fails before connecting");
     kernel->m_liveKitUrl = "https://invalid.example";
     kernel->beginRoomRequest(CKernal::RoomRequest::Join);
-    auto *updateButton = kernel->m_demoDialog->findChild<QAbstractButton*>("pb_update");
     check(updateButton && !updateButton->isEnabled(), "room requests suspend update downloads");
     kernel->m_gateway->roomJoined("room-test", "test-token");
     check(updateButton->isEnabled(), "failed joins restore the update button");

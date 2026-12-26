@@ -192,7 +192,23 @@ CKernal::CKernal(QObject *parent) : QObject(parent)
 
     // Both dialogs already requested confirmation. quit() dispatches a new
     // close event to a visible lobby, including after launching an installer.
-    const auto exitConfirmed = [] { QCoreApplication::exit(0); };
+    const auto exitConfirmed = [this] {
+        const auto finish = [] { QCoreApplication::exit(0); };
+        if (m_gateway) {
+            m_gateway->leaveRoom();
+            // Keep the event loop alive for a pending leave so the last user
+            // closing the app also removes the room from the directory.
+            if (m_gateway->leavePending()) {
+                m_demoDialog->hide();
+                m_setUserDialog->hide();
+                m_roomDialog->hide();
+                connect(m_gateway, &GatewayClient::roomLeft, qApp, finish, Qt::QueuedConnection);
+                QTimer::singleShot(1500, qApp, finish);
+                return;
+            }
+        }
+        finish();
+    };
     connect(m_loginDialog, &LoginDialog::SIG_close, qApp, exitConfirmed, Qt::QueuedConnection);
     connect(m_demoDialog, &demoDialog::SIG_close, qApp, exitConfirmed, Qt::QueuedConnection);
 
@@ -245,7 +261,11 @@ CKernal::CKernal(QObject *parent) : QObject(parent)
     connect(m_roomDialog, SIGNAL(SIG_quitRoom())
             , this, SLOT(slot_quitRoom()));
     m_setUserDialog = new SetUserDialog;
-    // todo
+    connect(m_demoDialog, &demoDialog::SIG_lobbyShown,
+            m_setUserDialog, &SetUserDialog::checkForUpdatesOnShow);
+    connect(m_demoDialog, &demoDialog::SIG_updatesPaused,
+            m_setUserDialog, &SetUserDialog::setUpdatesPaused);
+    connect(m_setUserDialog, &SetUserDialog::installStarted, qApp, exitConfirmed, Qt::QueuedConnection);
     connect(m_setUserDialog, &SetUserDialog::SIG_userSetCommit,
             this, &CKernal::slot_userSetCommit);
 
@@ -1145,7 +1165,9 @@ void CKernal::slot_setJoinedRoom(int roomid)
 // 弹出框
 void CKernal::slot_setUser()
 {
-    m_setUserDialog->show();
+    m_setUserDialog->showNormal();
+    m_setUserDialog->raise();
+    m_setUserDialog->activateWindow();
 }
 
 void CKernal::slot_userSetCommit(int iconid, QString name, QString feeling,
