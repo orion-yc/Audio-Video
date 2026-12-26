@@ -6,6 +6,7 @@
 #include <QDebug>
 #include <QCryptographicHash>
 #include <QMessageBox>
+#include <QMenu>
 #include <QNetworkProxy>
 
 // 通过宏定义化简
@@ -41,6 +42,7 @@ void CKernal::setNetMap()
 #include <QInputDialog>
 
 #include <cctype>
+#include <cstring>
 
 namespace {
 constexpr int kMinimumRoomId = 100000;
@@ -53,6 +55,21 @@ constexpr qint64 kDesktopReferencePixelsPerSecond =
 constexpr qint64 kMinimumDesktopVideoBitRate = 6 * 1000 * 1000;
 const std::chrono::milliseconds kMaximumQueuedVideoAge(250);
 constexpr int kDesktopStallIntervalsBeforeRecovery = 5;
+
+// The compatibility protocol prefixes each audio/video packet with seven
+// native integers. Copy the fixed header once, including for unaligned data.
+struct TcpMediaHeader {
+    int type, userId, roomId;
+    int hour, minute, second, millisecond;
+};
+static_assert(sizeof(TcpMediaHeader) == 7 * sizeof(int));
+
+bool readMediaHeader(const char *data, int size, int roomId, TcpMediaHeader &header)
+{
+    if (!data || size < static_cast<int>(sizeof(header)) || roomId <= 0) return false;
+    std::memcpy(&header, data, sizeof(header));
+    return header.roomId == roomId && header.userId > 0;
+}
 
 bool isValidRoomId(int roomId)
 {
@@ -173,8 +190,27 @@ CKernal::CKernal(QObject *parent) : QObject(parent)
     m_loginDialog = new LoginDialog;
     m_demoDialog  = new demoDialog;
 
-    connect(m_loginDialog, SIGNAL(SIG_close()),
-            this, SLOT(slot_destroy()));
+    // Both dialogs already requested confirmation. quit() dispatches a new
+    // close event to a visible lobby, including after launching an installer.
+    const auto exitConfirmed = [this] {
+        const auto finish = [] { QCoreApplication::exit(0); };
+        if (m_gateway) {
+            m_gateway->leaveRoom();
+            // Keep the event loop alive for a pending leave so the last user
+            // closing the app also removes the room from the directory.
+            if (m_gateway->leavePending()) {
+                m_demoDialog->hide();
+                m_setUserDialog->hide();
+                m_roomDialog->hide();
+                connect(m_gateway, &GatewayClient::roomLeft, qApp, finish, Qt::QueuedConnection);
+                QTimer::singleShot(1500, qApp, finish);
+                return;
+            }
+        }
+        finish();
+    };
+    connect(m_loginDialog, &LoginDialog::SIG_close, qApp, exitConfirmed, Qt::QueuedConnection);
+    connect(m_demoDialog, &demoDialog::SIG_close, qApp, exitConfirmed, Qt::QueuedConnection);
 
     connect(m_loginDialog, SIGNAL(SIG_loginCommit(QString,QString))
             , this, SLOT(slot_loginCommit(QString, QString)));
@@ -182,9 +218,6 @@ CKernal::CKernal(QObject *parent) : QObject(parent)
             SIGNAL(SIG_registerCommit(QString,QString,QString,int,QByteArray,bool)),
             this,
             SLOT(slot_registerCommit(QString,QString,QString,int,QByteArray,bool)));
-
-    connect(m_demoDialog, SIGNAL(SIG_close()),
-            this, SLOT(slot_destroy()));
 
     connect(m_demoDialog, SIGNAL(SIG_createRoom()),
             this, SLOT(slot_createRoom()));
@@ -228,7 +261,11 @@ CKernal::CKernal(QObject *parent) : QObject(parent)
     connect(m_roomDialog, SIGNAL(SIG_quitRoom())
             , this, SLOT(slot_quitRoom()));
     m_setUserDialog = new SetUserDialog;
-    // todo
+    connect(m_demoDialog, &demoDialog::SIG_lobbyShown,
+            m_setUserDialog, &SetUserDialog::checkForUpdatesOnShow);
+    connect(m_demoDialog, &demoDialog::SIG_updatesPaused,
+            m_setUserDialog, &SetUserDialog::setUpdatesPaused);
+    connect(m_setUserDialog, &SetUserDialog::installStarted, qApp, exitConfirmed, Qt::QueuedConnection);
     connect(m_setUserDialog, &SetUserDialog::SIG_userSetCommit,
             this, &CKernal::slot_userSetCommit);
 
@@ -243,7 +280,9 @@ CKernal::CKernal(QObject *parent) : QObject(parent)
             m_roomDialog, &RoomDialog::slot_setCaptureState);
 
     m_deskRead  = new Desk_Read;
-    m_deskRead->setCaptureScreenName(m_roomDialog->desktopShareScreenName());
+    m_deskRead->setCaptureScreen(m_roomDialog->desktopShareScreen());
+    connect(m_deskRead, &Desk_Read::SIG_screenUnavailable,
+            m_roomDialog, &RoomDialog::slot_desktopScreenLost);
 
     connect(m_audioRead, SIGNAL(SIG_audioFrame(QByteArray&)),
             this, SLOT(slot_sendAudioFrame(QByteArray&)));
@@ -354,21 +393,32 @@ CKernal::CKernal(QObject *parent) : QObject(parent)
 
 
 
-CKernal::~CKernal()
-{
-    // slot_destroy();
-}
-
-
+CKernal::~CKernal() = default;
 
 void CKernal::slot_destroy()
 {
-    qDebug() <<  __func__;
+    if (m_shuttingDown) return;
     m_shuttingDown = true;
-    if (m_gateway) { m_gateway->leaveRoom(); m_gateway->logout(); }
-    delete m_rtc; m_rtc = nullptr;
+    clearWebDraft();
+    m_desktopStatsTimer->stop();
+    ++m_videoStreamGeneration;
+    m_pendingDesktopFrame = {};
     m_avChannelRegistered[0].store(false);
     m_avChannelRegistered[1].store(false);
+    m_sendVideoThread->setActiveGeneration(m_videoStreamGeneration);
+    m_sendVideoThread->stopAndWait();
+    m_videoEncodeThread->stopAndWait();
+    if (m_gateway) {
+        m_gateway->leaveRoom();
+        m_gateway->logout();
+        delete m_gateway;
+        m_gateway = nullptr;
+    }
+    delete m_rtc;
+    m_rtc = nullptr;
+    m_roomAudio.reset();
+    for (auto &entry : m_mapIDToAudioWrite) delete entry.second;
+    m_mapIDToAudioWrite.clear();
     m_loginDeadline->stop();
     m_latencyTimer->stop();
     m_latencyTimeoutTimer->stop();
@@ -424,13 +474,14 @@ void CKernal::slot_destroy()
         delete m_deskRead; m_deskRead = NULL;
     }
     m_videoEncodeThread.reset();
+    m_sendVideoThread.reset();
     if (m_videoDecodeThread && m_videoDecodeThread->isRunning()) {
         if (m_videoDecodeWorker) {
             QMetaObject::invokeMethod(m_videoDecodeWorker, "slot_resetAll",
                                       Qt::BlockingQueuedConnection);
         }
         m_videoDecodeThread->quit();
-        m_videoDecodeThread->wait(1000);
+        m_videoDecodeThread->wait();
         m_videoDecodeWorker = nullptr;
     }
 }
@@ -745,6 +796,7 @@ void CKernal::slot_dealLoginRs(uint socket, char *buf, int nlen)
 // 注册回复处理
 void CKernal::slot_dealRegisterRs(uint socket, char *buf, int nlen)
 {
+    Q_UNUSED(socket);
     if (nlen != static_cast<int>(sizeof(STRU_REGISTER_RS))) {
         return;
     }
@@ -825,6 +877,7 @@ void CKernal::slot_dealJoinRoomRs(uint socket, char *buf, int nlen)
 
 void CKernal::slot_dealRoomMemberRq(uint socket, char *buf, int nlen)
 {
+    Q_UNUSED(socket);
     if (nlen != static_cast<int>(sizeof(STRU_ROOM_MEMBER_RQ))) return;
     if (m_roomid == 0 && m_roomRequest == RoomRequest::None) return;
 
@@ -1043,19 +1096,25 @@ void CKernal::slot_dealAvatarDataRs(uint socket, char *buf, int nlen)
 
 void CKernal::slot_dealLeaveRoomRq(uint socket, char *buf, int nlen)
 {
-    if (nlen != static_cast<int>(sizeof(STRU_LEAVEROOM_RQ))) return;
-    // 拆包
-    STRU_LEAVEROOM_RQ * rq = (STRU_LEAVEROOM_RQ*)buf;
-    // 删除特定的人
-    if(m_mapIDToUserShow.count(rq->m_nUserId) == 0) return ;
-    UserShow* user = m_mapIDToUserShow[rq->m_nUserId];
-
-    m_mapIDToUserShow.erase(user->m_id);
-    m_roomDialog->slot_removeUser(user);
-
-    // todo 音频map去掉这个人
-    m_mapIDToAudioWrite.erase(user->m_id);
-    m_mapIDToVideoDecoder.erase(user->m_id);
+    Q_UNUSED(socket);
+    if (!buf || nlen != static_cast<int>(sizeof(STRU_LEAVEROOM_RQ))) return;
+    STRU_LEAVEROOM_RQ request;
+    memcpy(&request, buf, sizeof(request));
+    if (!m_roomid || (request.m_RoomId && request.m_RoomId != m_roomid)) return;
+    const int id = request.m_nUserId;
+    auto user = m_mapIDToUserShow.find(id);
+    if (user != m_mapIDToUserShow.end()) {
+        auto *widget = user->second;
+        m_mapIDToUserShow.erase(user);
+        m_roomDialog->slot_removeUser(widget);
+    }
+    const auto audio = m_mapIDToAudioWrite.find(id);
+    if (audio != m_mapIDToAudioWrite.end()) {
+        delete audio->second;
+        m_mapIDToAudioWrite.erase(audio);
+    }
+    m_thumbnailLastPaintMs.erase(id);
+    m_mapIDToVideoDecoder.erase(id);
 }
 
 
@@ -1106,7 +1165,9 @@ void CKernal::slot_setJoinedRoom(int roomid)
 // 弹出框
 void CKernal::slot_setUser()
 {
-    m_setUserDialog->show();
+    m_setUserDialog->showNormal();
+    m_setUserDialog->raise();
+    m_setUserDialog->activateWindow();
 }
 
 void CKernal::slot_userSetCommit(int iconid, QString name, QString feeling,
@@ -1171,7 +1232,7 @@ void CKernal::slot_quitRoom()
     clearRoomRequest();
     if (m_roomid == 0) {
         m_roomDialog->hide();
-        m_demoDialog->showNormal();
+        if (m_loggedIn) m_demoDialog->showNormal();
         return;
     }
 
@@ -1191,7 +1252,15 @@ void CKernal::slot_quitRoom()
     rq.m_nUserId = m_userid;
     rq.m_RoomId = m_roomid;
 
-    if (m_useWebRtc) { m_gateway->leaveRoom(); m_rtc->stop(); m_webRoomName.clear(); }
+    if (m_useWebRtc) {
+        m_gateway->leaveRoom();
+        m_rtc->stop();
+        m_roomAudio->stop();
+        m_webRoomName.clear();
+        m_webTargetBitrate = 0;
+        m_webBitrateClock.invalidate();
+        m_webKeyframeClock.invalidate();
+    }
     else slot_clientSendData(0, (char*)&rq, sizeof(rq));
 
     m_roomid = 0;
@@ -1219,6 +1288,7 @@ void CKernal::slot_quitRoom()
         delete user;
     }
     m_mapIDToVideoDecoder.clear();
+    m_thumbnailLastPaintMs.clear();
 
     m_roomDialog->hide();
     m_demoDialog->showNormal();
@@ -1339,7 +1409,7 @@ void CKernal::slot_deskOpen()
                 m_desktopWidth, m_desktopHeight,
                 m_desktopWidth, m_desktopHeight,
                 m_desktopFrameRate, m_desktopBitRate,
-                m_roomDialog->desktopShareScreenName());
+                m_roomDialog->desktopShareScreen() ? m_roomDialog->desktopShareScreen()->name() : QString());
     m_desktopStatsTimer->start();
     m_roomDialog->slot_setDesktopSharePending(m_desktopFrameRate, m_desktopBitRate);
     m_deskRead->start();
@@ -1391,12 +1461,11 @@ void CKernal::slot_setDesktopShareSettings(int width, int height, int frameRate)
     }
 }
 
-void CKernal::slot_setDesktopShareScreen(const QString &screenName)
+void CKernal::slot_setDesktopShareScreen(QScreen *screen)
 {
-    if (!m_deskRead || screenName.isEmpty()) {
-        return;
-    }
-    m_deskRead->setCaptureScreenName(screenName);
+    if (!m_deskRead) return;
+    m_deskRead->setCaptureScreen(screen);
+    if (!screen) return;
     if (m_activeVideoSource == VideoSource::Desktop) {
         m_sendVideoThread->setActiveGeneration(++m_videoStreamGeneration);
         resetDesktopShareStats();
@@ -1490,10 +1559,29 @@ void CKernal::ensureRemoteParticipant(int userId, const QString &name)
         m_mapIDToUserShow[userId] = user;
         m_roomDialog->slot_addUser(user);
         requestAvatar(userId);
+        if (m_useWebRtc) {
+            m_roomAudio->mixer.add(userId);
+            user->setToolTip(QStringLiteral("右键调整此成员的播放音量"));
+            user->setContextMenuPolicy(Qt::CustomContextMenu);
+            connect(user, &QWidget::customContextMenuRequested, this, [this, user, userId](QPoint pos) {
+                auto *menu = new QMenu(user);
+                menu->setAttribute(Qt::WA_DeleteOnClose);
+                for (int percent : {0, 50, 100, 150}) {
+                    auto *action = menu->addAction(percent ? QStringLiteral("音量 %1%").arg(percent)
+                                                           : QStringLiteral("静音"));
+                    action->setCheckable(true);
+                    action->setChecked(m_roomAudio->mixer.volume(userId) == percent);
+                    connect(action, &QAction::triggered, this, [this, userId, percent] {
+                        m_roomAudio->mixer.setVolume(userId, percent);
+                    });
+                }
+                menu->popup(user->mapToGlobal(pos));
+            });
+        }
     }
 
-    if (m_mapIDToAudioWrite.count(userId) == 0) {
-        m_mapIDToAudioWrite[userId] = new Audio_Write(nullptr, m_useWebRtc);
+    if (!m_useWebRtc && m_mapIDToAudioWrite.count(userId) == 0) {
+        m_mapIDToAudioWrite[userId] = new Audio_Write;
     }
 }
 
@@ -1557,6 +1645,9 @@ void CKernal::stopLocalVideo()
     clearUserVideo(m_userid);
     sendVideoStopFrame();
     m_activeVideoSource = VideoSource::None;
+    m_webTargetBitrate = 0;
+    m_webBitrateClock.invalidate();
+    m_webKeyframeClock.invalidate();
     m_desktopStatsTimer->stop();
 }
 
@@ -1736,12 +1827,11 @@ void CKernal::queueVideoFrame(const QImage &image, int frameRate, int bitRate,
         if (desktopContent) m_pendingDesktopFrame = image;
         return;
     }
-    // LiveKit feedback is useful for camera video, but applying every short
-    // desktop feedback update here recreates NVENC and the pre-encoded track.
-    // That caused visible cursor stalls and repeatedly lowered text quality.
-    // Keep the selected desktop quality stable for the lifetime of the track.
-    if (m_useWebRtc && m_webTargetBitrate > 0 && !desktopContent) {
-        bitRate = qMin(bitRate, m_webTargetBitrate);
+    // The published track keeps its configured ceiling. Apply only a stable
+    // encoder target so short congestion reports do not reset the encoder.
+    if (m_useWebRtc) {
+        if (desktopContent) bitRate = m_desktopRate.bitrate(bitRate);
+        else if (m_webTargetBitrate > 0) bitRate = qMin(bitRate, m_webTargetBitrate);
     }
     // QImage is implicitly shared. Passing it by value keeps the worker frame
     // alive without a full-resolution deep copy on the GUI thread.
@@ -1771,10 +1861,11 @@ void CKernal::slot_sendH264Frame(QByteArray encoded, int flags, int width, int h
             && m_activeVideoSource == VideoSource::Desktop;
     if (desktopContent
             && width >= 2 && height >= 2) {
-        if (m_desktopEncoderName != encoderName) {
+        if (m_desktopEncoderName != encoderName || m_desktopEncodedSize != QSize(width, height)) {
+            m_desktopEncodedSize = QSize(width, height);
             m_desktopEncoderName = encoderName;
             m_roomDialog->slot_setDesktopShareStatus(width, height, m_desktopFrameRate,
-                                                      m_desktopBitRate, encoderName);
+                                                      m_desktopRate.bitrate(m_desktopBitRate), encoderName);
         }
     }
     if (generation != m_videoStreamGeneration || m_roomid == 0 || encoded.isEmpty() ||
@@ -1829,11 +1920,13 @@ void CKernal::drainPendingDesktopFrame()
 
 void CKernal::resetDesktopShareStats()
 {
+    m_desktopRate.reset();
     m_pendingDesktopFrame = QImage();
     m_desktopCapturedFrames.store(0);
     m_desktopEncodedFrames.store(0);
     m_desktopEncoderDroppedFrames.store(0);
     m_desktopEncoderName.clear();
+    m_desktopEncodedSize = {};
     m_desktopNoCaptureIntervals = 0;
     m_desktopNoEncodeIntervals = 0;
     m_desktopNoSendIntervals = 0;
@@ -1862,9 +1955,11 @@ void CKernal::slot_updateDesktopShareStats()
     const quint64 encoderDropped = m_desktopEncoderDroppedFrames.exchange(0);
     const quint64 dropped = encoderDropped + replaced + late + failed;
     if (m_useWebRtc) sent = m_webQueuedFrames.exchange(0);
+    const QSize resolution = m_desktopEncodedSize.isValid() ? m_desktopEncodedSize
+                                                          : QSize(m_desktopWidth, m_desktopHeight);
     m_roomDialog->slot_setDesktopShareRuntimeStats(
-                m_desktopWidth, m_desktopHeight, m_desktopFrameRate,
-                m_desktopBitRate,
+                resolution.width(), resolution.height(), m_desktopFrameRate,
+                m_desktopRate.bitrate(m_desktopBitRate),
                 m_desktopEncoderName.isEmpty() ? QStringLiteral("等待编码器")
                                                 : m_desktopEncoderName,
                 static_cast<int>(captured), static_cast<int>(encoded),
@@ -1922,88 +2017,26 @@ void CKernal::slot_updateDesktopShareStats()
 
 void CKernal::slot_dealAudioFrame(uint socket, char *buf, int nlen)
 {
-    if (nlen < 7 * static_cast<int>(sizeof(int))) return;
-    // 反序列化过程
-    int type;
-    int userid;
-    int roomid;
-    int hour;
-    int min;
-    int sec;
-    int msec;
-    // 反序列化数据
-    char* tmp = buf;
-    type = *(int*)tmp;
-    tmp += sizeof(int);
-    userid = *(int*)tmp;
-    tmp += sizeof(int);
-    roomid = *(int*)tmp;
-    tmp += sizeof(int);
-
-    if (m_roomid == 0 || roomid != m_roomid) {
-        return;
-    }
-    if (userid == m_userid) {
-        return;
-    }
-
-    tmp += sizeof(int);
-
-    tmp += sizeof(int);
-
-    tmp += sizeof(int);
-
-    tmp += sizeof(int);
-
-    int audioLen = nlen - 7*sizeof(int);
-    // 音频数据
-    QByteArray ba(tmp, audioLen);
-    ensureRemoteParticipant(userid);
-    if(m_mapIDToAudioWrite.count(userid) > 0){
-        Audio_Write* aw = m_mapIDToAudioWrite[userid];
-        aw->slot_net_rx(ba);
-    }
+    Q_UNUSED(socket);
+    TcpMediaHeader header;
+    if (!readMediaHeader(buf, nlen, m_roomid, header) || header.userId == m_userid
+        || nlen == static_cast<int>(sizeof(header))) return;
+    ensureRemoteParticipant(header.userId);
+    const auto player = m_mapIDToAudioWrite.find(header.userId);
+    if (player != m_mapIDToAudioWrite.end())
+        player->second->slot_net_rx(QByteArray(buf + sizeof(header), nlen - sizeof(header)));
 }
 
 void CKernal::slot_dealVideoFrame(uint socket, char *buf, int nlen)
 {
-	Q_UNUSED(socket);
-    if (nlen < 7 * static_cast<int>(sizeof(int))) return;
-    // 反序列化过程
-    int type;
-    int userid;
-    int roomid;
-    int hour;
-    int min;
-    int sec;
-    int msec;
-    // 反序列化数据
-    char* tmp = buf;
-    type = *(int*)tmp;
-    tmp += sizeof(int);
-	Q_UNUSED(type);
-	Q_UNUSED(hour);
-	Q_UNUSED(min);
-	Q_UNUSED(sec);
-	Q_UNUSED(msec);
-    userid = *(int*)tmp;
-    tmp += sizeof(int);
-    roomid = *(int*)tmp;
-    tmp += sizeof(int);
-
-    tmp += sizeof(int);
-
-    tmp += sizeof(int);
-
-    tmp += sizeof(int);
-
-    tmp += sizeof(int);
-
-    const int imageLen = nlen - 7*sizeof(int);
+    Q_UNUSED(socket);
+    TcpMediaHeader frame;
+    if (!readMediaHeader(buf, nlen, m_roomid, frame)) return;
+    const int userid = frame.userId;
+    const int roomid = frame.roomId;
+    const char *tmp = buf + sizeof(frame);
+    const int imageLen = nlen - sizeof(frame);
     const quint64 remoteGeneration = m_remoteVideoGeneration.load();
-    if (m_roomid == 0 || roomid != m_roomid) {
-        return;
-    }
     if (userid != m_userid) {
         ensureRemoteParticipant(userid);
     }
@@ -2369,6 +2402,7 @@ void CKernal::sendPendingRegistration()
 
 void CKernal::resetAuthenticationState()
 {
+    clearWebDraft();
     m_loggedIn = false;
     m_userid = 0;
     memset(m_sessionToken, 0, sizeof(m_sessionToken));

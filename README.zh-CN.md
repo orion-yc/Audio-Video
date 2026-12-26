@@ -3,17 +3,19 @@
 默认使用 HTTPS API 登录、管理房间/资料/头像，WSS 传输公共聊天，LiveKit WebRTC 传输 H.264 和 Opus。
 下面旧版本的 TCP/FRP 说明仅适用于显式选择 `transport=tcp` 的兼容模式。
 
-- 房间号使用服务端返回的完整字符串，例如 `room-a1b2c3d4`，加入房间时直接粘贴。
+- 从大厅[查看当前房间](README.md#查看当前房间)，按人数和容量选择会议并直接加入。也可粘贴完整房间号，例如 `room-a1b2c3d4`。
 - 保留现有 H.264/NVENC 编码，通过官方 LiveKit SDK 1.13.0 的预编码源发送；不二次编码。
-- 语音与系统声音使用 48 kHz 单声道 PCM 混音，经 LiveKit 编码成 Opus；媒体不再依赖 Speex/TCP。
-- 根据 WebRTC 关键帧反馈重置编码器，根据带宽反馈调整编码码率。实际 4K/60 fps 效果仍需设备和网络验收。
+- 麦克风先做回声消除、降噪和自动增益，再与系统声音混为 48 kHz 单声道 PCM，交给 LiveKit 编码成 Opus。右键成员卡片可调整本机播放音量。
+- WebRTC 的关键帧请求会合并处理。点击延迟标签可查看实际发送质量，选择画质优先、流畅优先或智能调节，详情见[使用会议控件](README.md#使用会议控件)。
+- 共享屏幕断开时自动停止桌面与系统声音共享，重新选择并开启后才会继续。
+- 在设置中可[检查更新](README.md#在设置中检查更新)，下载稳定版前需主动点击，校验成功后再决定是否安装。
 - JWT 只保存在内存中；登录密码通过 HTTPS 发送，不再给 HTTP 服务提交旧 TCP 协议的 MD5 字符串。
 - API 和信令使用域名的 443；媒体直达服务器，部署侧仍需放行 TCP 7881、UDP 50000–51000。
 
 Windows 云端打包和可选的 GitHub Release 发布见[手动打包说明](README.md#在-github-actions-手动打包)。本机打包默认读取 `VERSION.txt`，可以通过 `-Version` 覆盖本次版本。
 
 ```powershell
-.\packaging\build-release-msvc.ps1 -Version 2.0.2
+.\packaging\build-release-msvc.ps1 -Version 2.0.3
 ```
 
 脚本会下载并校验固定版本的原生 SDK，编译后将 `livekit.dll`、`livekit_ffi.dll`、
@@ -98,14 +100,14 @@ Qt 与 Visual Studio 不放入仓库。其余项目专用原生依赖已经提�
 克隆项目后，在 PowerShell 中执行：
 
 ```powershell
-.\packaging\build-release-msvc.ps1 -Version 2.0.2
+.\packaging\build-release-msvc.ps1 -Version 2.0.3
 ```
 
 通用入口 `build-release.ps1` 会执行同一套 MSVC 构建。可分发文件位于 `dist\MSVC` 目录。
 
-- `Audio-Video-MSVC-Setup-2.0.2.exe`
-- `Audio-Video-MSVC-Portable-2.0.2.zip`
-- `Audio-Video-MSVC-SHA256-2.0.2.txt`
+- `Audio-Video-MSVC-Setup-2.0.3.exe`
+- `Audio-Video-MSVC-Portable-2.0.3.zip`
+- `Audio-Video-MSVC-SHA256-2.0.3.txt`
 
 H.264 编解码的独立冒烟测试工程位于 [tests/h264codec_smoke.pro](tests/h264codec_smoke.pro)。
 

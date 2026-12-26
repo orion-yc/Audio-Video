@@ -6,7 +6,7 @@ INCLUDEPATH += $$PWD/../include/netapi/net
 INCLUDEPATH += $$PWD/../include/netapi/mediator
 INCLUDEPATH += $$PWD/../include/netapi/gateway
 
-HEADERS += \
+!use_client_core:HEADERS += \
     $$PWD/../include/netapi/mediator/INetMediator.h \
     $$PWD/../include/netapi/mediator/TcpClientMediator.h \
     $$PWD/../include/netapi/mediator/TcpServerMediator.h \
@@ -19,7 +19,7 @@ HEADERS += \
     $$PWD/../include/netapi/gateway/gateway_client.h
 
 
-SOURCES += \
+!use_client_core:SOURCES += \
     $$PWD/../src/netapi/mediator/INetMediator.cpp \
     $$PWD/../src/netapi/mediator/TcpClientMediator.cpp \
     $$PWD/../src/netapi/mediator/TcpServerMediator.cpp \

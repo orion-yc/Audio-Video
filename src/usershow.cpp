@@ -130,7 +130,8 @@ void UserShow::paintEvent(QPaintEvent *event)
 
 void UserShow::mousePressEvent(QMouseEvent *event)
 {
-    if (event->button() == Qt::LeftButton && m_viewScale > 0.0) {
+    if (event->button() != Qt::LeftButton) { QWidget::mousePressEvent(event); return; }
+    if (m_viewScale > 0.0) {
         m_dragging = true;
         m_dragMoved = false;
         m_lastDragPosition = event->position();

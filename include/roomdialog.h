@@ -2,6 +2,8 @@
 #define ROOMDIALOG_H
 
 #include <QDialog>
+#include <QPointer>
+#include <QScreen>
 #include <QVBoxLayout>
 #include "customwidget.h"
 #include "latencylabel.h"
@@ -13,9 +15,10 @@ class QComboBox;
 class QCheckBox;
 class QEvent;
 class QFrame;
+class QHBoxLayout;
+class QTimer;
 class QLabel;
 class QPushButton;
-class QScreen;
 class QTextBrowser;
 class QTextEdit;
 
@@ -34,11 +37,13 @@ signals:
     void SIG_captureClose();
     void SIG_deskOpen();
     void SIG_deskClose();
+    void SIG_shareModeChanged(int mode);
     void SIG_desktopShareSettingsChanged(int width, int height, int frameRate);
-    void SIG_desktopShareScreenChanged(const QString &screenName);
+    void SIG_desktopShareScreenChanged(QScreen *screen);
     void SIG_setFunnyPic(int picid);
     void SIG_chatMessageSend(const QString &message);
     void SIG_chatUserRequested(int userId);
+    void SIG_remoteVideoViewChanged(int stageUserId, bool thumbnailsVisible);
 public:
     explicit RoomDialog(QWidget *parent = nullptr);
     ~RoomDialog();
@@ -46,7 +51,14 @@ public slots:
     void slot_setRoomID(int roomid);
     void slot_setRoomName(const QString &roomId);
     void slot_setMediaStatus(const QString &text);
+    void enableNetworkStats();
+    void slot_setNetworkStats(double fps, double bitrate, double loss, double jitter, double rtt);
+    void clearNetworkStats();
 private:
+    QFrame *m_statusPanel = nullptr;
+    QLabel *m_networkStats = nullptr;
+    QTimer *m_statsExpiry = nullptr;
+    QComboBox *m_shareMode = nullptr;
     QLabel* m_mediaStatus = nullptr;
     bool m_topStatusVisible = false;
 public slots:
@@ -73,7 +85,8 @@ public slots:
     void slot_appendChatMessage(int userId, const QString &name, const QString &message,
                                 bool ownMessage);
     void slot_clearChatInput();
-    QString desktopShareScreenName() const;
+    QScreen *desktopShareScreen() const;
+    void slot_desktopScreenLost();
 private slots:
     void on_pb_close_clicked();
 
@@ -94,9 +107,10 @@ private slots:
     void on_cbx_moji_currentIndexChanged(int index);
 
 private:
+    void updateToolbarLayout();
     void emitDesktopShareSettings();
     void emitDesktopShareScreen();
-    void refreshDesktopScreens();
+    void refreshDesktopScreens(bool initial = false);
     void setDesktopShareStatusText(const QString &text, const QString &toolTip);
     void setTopStatusVisible(bool visible);
     void setChatPanelVisible(bool visible);
@@ -107,17 +121,22 @@ private:
     void refreshSystemAudioDevices();
     UserShow *userShowForId(int userId) const;
     void setBigUserFromUserShow(UserShow *user, const QImage &preview);
+    void restoreAutomaticStage();
+    void notifyRemoteVideoView();
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
 
     Ui::RoomDialog *ui;
     LatencyLabel *m_latencyLabel;
+    QHBoxLayout *m_shareTools = nullptr;
     QLabel *m_deskStatusLabel = nullptr;
     QComboBox *m_viewScaleCombo = nullptr;
     QComboBox *m_deskResolutionCombo = nullptr;
     QComboBox *m_deskFrameRateCombo = nullptr;
     QComboBox *m_deskScreenCombo = nullptr;
+    QList<QPointer<QScreen>> m_screens;
     QCheckBox *m_systemAudioCheck = nullptr;
     QComboBox *m_systemAudioCombo = nullptr;
     QFrame *m_chatPanel = nullptr;

@@ -8,7 +8,7 @@
 #include <atomic>
 #include <memory>
 
-// LiveKit operations run on a dedicated thread. Only bounded media is queued.
+// Audio submissions use a separate thread from room and video operations.
 class RtcSession : public QObject {
     Q_OBJECT
 public:
@@ -22,9 +22,12 @@ public:
     void stop();
     State state() const { return m_state; }
     bool canAcceptVideo() const;
+    void setRemoteVideoView(const QString &stageIdentity, bool thumbnailsVisible);
     bool publishH264(const QByteArray &encoded, bool keyframe, int width, int height,
                      int fps, int bitrate, bool screenShare);
     void publishAudio(const QByteArray &pcm, int sampleRate = 48000, int channels = 1);
+    void publishAudioInput(const QByteArray &microphone, const QByteArray &systemAudio,
+                           const QByteArray &speakerReference);
     void stopVideo();
 signals:
     void SIG_stateChanged(RtcSession::State state, QString detail);

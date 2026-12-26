@@ -2,6 +2,7 @@
 #include "ui_setuserdialog.h"
 
 #include "packdef.h"
+#include "release_updater.h"
 
 #include <QBuffer>
 #include <QComboBox>
@@ -9,7 +10,6 @@
 #include <QImageReader>
 #include <QMessageBox>
 #include <QPixmap>
-#include <QPushButton>
 
 namespace {
 constexpr int kBuiltInAvatarCount = 36;
@@ -19,7 +19,6 @@ constexpr int kAvatarEdge = 256;
 SetUserDialog::SetUserDialog(QWidget *parent) :
     QDialog(parent),
     ui(new Ui::SetUserDialog),
-    m_uploadAvatarButton(new QPushButton("上传头像", this)),
     m_iconid(0),
     m_uploadedAvatarIndex(-1),
     m_hasCustomAvatar(false),
@@ -28,37 +27,46 @@ SetUserDialog::SetUserDialog(QWidget *parent) :
 {
     ui->setupUi(this);
 
-    setWindowTitle("个人设置");
-    setFixedSize(440, 390);
-    ui->gridLayout->parentWidget()->setGeometry(28, 24, 384, 226);
-    ui->gridLayout->setHorizontalSpacing(18);
-    ui->gridLayout->setVerticalSpacing(14);
-    ui->gridLayout->setColumnStretch(0, 0);
-    ui->gridLayout->setColumnStretch(1, 1);
-    ui->cbx_icon->setFixedSize(100, 68);
-    ui->cbx_icon->setIconSize(QSize(62, 62));
-    ui->pb_clear->setGeometry(224, 326, 88, 38);
-    ui->pb_commit->setGeometry(324, 326, 88, 38);
-    ui->le_name->setPlaceholderText("请输入昵称");
-    ui->le_feeling->setPlaceholderText("请输入个性签名");
-    ui->cbx_icon->setToolTip("选择内置头像");
-
-    m_uploadAvatarButton->setObjectName("pb_uploadAvatar");
-    m_uploadAvatarButton->setGeometry(28, 270, 180, 38);
-
+    setStyleSheet(QStringLiteral(
+        "QLabel#lb_profileTitle, QLabel#lb_updateTitle { font-size: 16px; font-weight: 600; }"
+        "QFrame#updatePanel { background: #181B20; border: 1px solid #343941; border-radius: 8px; }"
+        "QLabel#lb_updateVersion { color: #BEC4CC; }"
+        "QLabel#lb_updateStatus { color: #A5ACB5; }"));
     for (int i = 0; i < kBuiltInAvatarCount; ++i) {
-        ui->cbx_icon->addItem(QIcon(QString(":/tx/%1.png").arg(i)), "");
+        ui->cbx_icon->addItem(QIcon(QString(":/tx/%1.png").arg(i)), QString("头像 %1").arg(i + 1));
     }
 
-    connect(m_uploadAvatarButton, &QPushButton::clicked,
-            this, &SetUserDialog::on_pb_uploadAvatar_clicked);
-    connect(ui->cbx_icon, qOverload<int>(&QComboBox::currentIndexChanged),
-            this, &SetUserDialog::on_cbx_icon_currentIndexChanged);
+    m_updates = new ReleaseUpdater(ui->pb_update, ui->lb_updateVersion,
+                                   ui->lb_updateStatus, ui->cb_autoUpdate);
+    connect(m_updates, &ReleaseUpdater::installStarted, this, &SetUserDialog::installStarted);
 }
 
 SetUserDialog::~SetUserDialog()
 {
     delete ui;
+}
+
+void SetUserDialog::beginUserSession(int iconid, const QString &name)
+{
+    // Settings can open before the new account's profile request completes.
+    m_blockAvatarSelection = true;
+    if (m_uploadedAvatarIndex >= 0) ui->cbx_icon->removeItem(m_uploadedAvatarIndex);
+    m_uploadedAvatarIndex = -1;
+    m_avatarData.clear();
+    m_avatarChanged = false;
+    m_hasCustomAvatar = false;
+    m_blockAvatarSelection = false;
+    slot_setInfo(iconid, name, {});
+}
+
+void SetUserDialog::checkForUpdatesOnShow()
+{
+    m_updates->checkOnShow();
+}
+
+void SetUserDialog::setUpdatesPaused(bool paused)
+{
+    m_updates->setPaused(paused);
 }
 
 void SetUserDialog::on_pb_commit_clicked()

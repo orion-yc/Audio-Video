@@ -213,7 +213,7 @@ void applyAppStyle(QApplication &application)
 
         QToolButton#pb_join,
         QToolButton#pb_create,
-        QToolButton#pb_history {
+        QToolButton#pb_rooms {
             background: #1A1D22;
             border: 1px solid #333840;
             border-radius: 6px;
@@ -222,15 +222,71 @@ void applyAppStyle(QApplication &application)
             padding: 10px;
         }
 
+        QToolButton#pb_rooms:checked,
+        QToolButton#pb_rooms:hover,
         QToolButton#pb_join:hover,
         QToolButton#pb_create:hover {
             background: #2A171A;
             border-color: #E5484D;
         }
 
+        QToolButton#pb_rooms:pressed,
         QToolButton#pb_join:pressed,
         QToolButton#pb_create:pressed { background: #47171B; }
-        QToolButton#pb_history:disabled { color: #666D77; border-color: #292D33; }
+        QToolButton#pb_join:disabled,
+        QToolButton#pb_create:disabled,
+        QToolButton#pb_rooms:disabled { color: #828A96; border-color: #292D33; }
+
+        QLabel#lb_roomsTitle { font-size: 16px; font-weight: 600; }
+        QLabel#lb_roomsStatus {
+            background: #171A1E;
+            color: #BAC2CC;
+            border: 1px solid #2D333C;
+            border-radius: 7px;
+            padding: 16px;
+        }
+        RoomDirectory QPushButton {
+            min-height: 28px;
+            padding: 0 12px;
+        }
+        QTableWidget#roomList {
+            background: #171A1E;
+            color: #E6E8EB;
+            alternate-background-color: #1C2025;
+            border: 1px solid #303640;
+            border-radius: 6px;
+            selection-background-color: #3C3036;
+        }
+        QTableWidget#roomList::item { border: 0; padding: 0 8px; }
+        QTableWidget#roomList QHeaderView::section {
+            background: #22262D;
+            color: #B7BEC9;
+            border: 0;
+            padding: 9px 12px;
+        }
+        QPushButton#pb_roomJoin {
+            margin: 8px 10px 8px 4px;
+            padding: 0 3px;
+            background: #982D34;
+            border-color: #BD4047;
+            color: #FFFFFF;
+        }
+        QPushButton#pb_roomJoin:hover { background: #BE3E45; }
+        QPushButton#pb_roomJoin:disabled {
+            color: #9DA5B0;
+            background: #24282E;
+            border-color: #343941;
+        }
+        QComboBox#cbx_icon { min-height: 56px; }
+        QToolButton#pb_update {
+            background: #24282E;
+            border: 1px solid #444B55;
+            border-radius: 6px;
+            font-weight: 600;
+            padding: 7px 12px;
+        }
+        QToolButton#pb_update:hover { background: #312025; border-color: #E5484D; }
+        QToolButton#pb_update:disabled { color: #929AA5; border-color: #353B43; }
 
         QDialog#RoomDialog,
         QWidget#wdg_mid {

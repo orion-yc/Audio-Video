@@ -19,8 +19,10 @@
 #include "audio_read.h"
 #include "system_audio_read.h"
 #include "audio_write.h"
+#include "room_audio.h"
 #include "video_read.h"
 #include "desk_read.h"
+#include "desktop_rate_control.h"
 #include "h264codec.h"
 #include "video_encode_thread.h"
 #include "video_decode_worker.h"
@@ -29,6 +31,7 @@
 #include <chrono>
 #include <memory>
 #include <mutex>
+#include <optional>
 class CKernal;
 class GatewayClient;
 class RtcSession;
@@ -153,7 +156,7 @@ public slots:
     void slot_deskOpen();
     void slot_deskClose();
     void slot_setDesktopShareSettings(int width, int height, int frameRate);
-    void slot_setDesktopShareScreen(const QString &screenName);
+    void slot_setDesktopShareScreen(QScreen *screen);
     void slot_sendRoomChatMessage(const QString &message);
     void slot_showRoomMemberProfile(int userId);
 
@@ -190,11 +193,8 @@ public slots:
     void slot_dealVideoChannelData(uint socket, char* buf, int nlen);
 
 
-#ifdef AUDIO_VIDEO_TESTING
-public:
-#else
 private:
-#endif
+    friend struct NetworkRecoveryTest;
     enum class RoomRequest
     {
         None,
@@ -247,24 +247,32 @@ private:
     int desktopShareBitRate(int width, int height, int frameRate) const;
 
     void setupWebRtc();
-    void webLogin(const QString &phone, const QString &password);
+    void clearWebDraft();
+    void webLogin(const QString &phone, const QString &password, bool registrationLogin = false);
     void webRegister(const QString &phone, const QString &password, const QString &name,
                      int icon, const QByteArray &avatar, bool avatarChanged);
-    void webJoinRoom();
+    void webJoinRoom(const QString &selectedId = {});
     void removeWebParticipant(int id);
     bool m_useWebRtc = true;
     QString m_gatewayUrl = QStringLiteral("https://video.onnotify.top");
     QString m_liveKitUrl = QStringLiteral("wss://video.onnotify.top");
     GatewayClient *m_gateway = nullptr;
     RtcSession *m_rtc = nullptr;
+    std::unique_ptr<RoomAudio> m_roomAudio;
     QString m_webRoomName;
-    QString m_webRegisterPhone, m_webRegisterPassword, m_webRegisterName;
-    int m_webRegisterIcon = 5;
-    bool m_webRegistrationPending = false;
+    struct WebRegistration {
+        QString phone, password, name;
+        int icon;
+        QByteArray avatar;
+        bool avatarChanged;
+        qint64 userId = 0;
+    };
+    std::optional<WebRegistration> m_webRegistration;
     bool m_webAvatarChanged = false;
     QByteArray m_webAvatar;
     std::atomic<quint64> m_webQueuedFrames {0};
     QElapsedTimer m_webKeyframeClock;
+    DesktopRateControl m_desktopRate;
     int m_webTargetBitrate = 0;
     QElapsedTimer m_webBitrateClock;
     PFUN                            m_netMap[DEF_PACK_COUNT];
@@ -295,7 +303,7 @@ private:
     // 音频
     Audio_Read*                     m_audioRead = nullptr;
     SystemAudio_Read*               m_systemAudioRead = nullptr;
-    // Audio_Write 每个用户都创建
+    // Only legacy TCP uses a separate Speex playback stream per user.
     std::map<int, Audio_Write*>     m_mapIDToAudioWrite;
     Video_Read*                     m_videoRead;
     Desk_Read*                      m_deskRead;
@@ -315,6 +323,7 @@ private:
     int                              m_desktopFrameRate;
     int                              m_desktopBitRate;
     QString                          m_desktopEncoderName;
+    QSize                            m_desktopEncodedSize;
     QTimer*                          m_desktopStatsTimer;
     std::atomic<quint64>             m_desktopCapturedFrames { 0 };
     std::atomic<quint64>             m_desktopEncodedFrames { 0 };

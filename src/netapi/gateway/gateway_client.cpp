@@ -2,12 +2,16 @@
 #include <QCoreApplication>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QElapsedTimer>
+#include <QRegularExpression>
 #include <QSharedPointer>
 #include <QNetworkProxy>
 
 namespace {
+constexpr qint64 maxRoomListBytes = 64 * 1024;
+
 QString userAgent() {
     const QString version = QCoreApplication::applicationVersion();
     return version.isEmpty() ? QStringLiteral("Audio-Video Qt")
@@ -16,6 +20,35 @@ QString userAgent() {
 QByteArray json(const QJsonObject &o) { return QJsonDocument(o).toJson(QJsonDocument::Compact); }
 QJsonObject object(const QByteArray &data) { return QJsonDocument::fromJson(data).object(); }
 QString roomPath(const QString &id) { return "/v1/rooms/" + QString::fromLatin1(QUrl::toPercentEncoding(id)); }
+bool validRoomId(const QString &id) {
+    static const QRegularExpression pattern(
+            QRegularExpression::anchoredPattern(QStringLiteral("[A-Za-z0-9_-]{1,64}")));
+    return pattern.match(id).hasMatch();
+}
+bool parseRoomList(const QByteArray &data, const QString &cursor,
+                   QList<RoomSummary> &rooms, QString &nextCursor) {
+    const auto page = object(data);
+    const auto rows = page.value("rooms").toArray();
+    if (!page.value("rooms").isArray() || rows.size() > 50 || !page.value("next_cursor").isString())
+        return false;
+    QString previous = cursor;
+    rooms.reserve(rows.size());
+    for (const auto &row : rows) {
+        const auto entry = row.toObject();
+        const QString id = entry.value("room_id").toString();
+        const int count = entry.value("member_count").toInt();
+        const int capacity = entry.value("capacity").toInt();
+        const auto joined = entry.value("joined");
+        // An existing room may temporarily exceed a newly lowered capacity.
+        if (!validRoomId(id) || id <= previous || count < 1 || count > 64
+                || capacity < 1 || capacity > 64 || !joined.isBool())
+            return false;
+        rooms.append({id, count, capacity, joined.toBool()});
+        previous = id;
+    }
+    nextCursor = page.value("next_cursor").toString();
+    return nextCursor.isEmpty() || (!rooms.isEmpty() && nextCursor == previous);
+}
 }
 GatewayClient::GatewayClient(QObject *parent) : QObject(parent), m_http(this), m_healthHttp(this) {
     m_chatRetry.setSingleShot(true);m_chatRetry.setInterval(1500);
@@ -32,12 +65,16 @@ void GatewayClient::request(const QByteArray &method, const QString &path, const
                             const QString &operation, Result done, bool authorized,
                             const QByteArray &contentType, int attempt) {
     if (authorized && !authenticated()) { Q_EMIT failed(operation, QStringLiteral("请先登录")); return; }
-    QUrl url(m_base); url.setPath(path, QUrl::StrictMode);
+    QUrl url(m_base);
+    const auto query = path.indexOf('?');
+    url.setPath(query < 0 ? path : path.left(query), QUrl::StrictMode);
+    if (query >= 0) url.setQuery(path.mid(query + 1), QUrl::StrictMode);
     QNetworkRequest req(url);
     req.setHeader(QNetworkRequest::ContentTypeHeader, contentType);
     req.setHeader(QNetworkRequest::UserAgentHeader, userAgent());
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-    const int timeoutMs = operation == "health" ? 4000 : operation == "login" ? 8000 : 15000;
+    const int timeoutMs = operation == "health" ? 4000 : operation == "rooms" ? 12000
+                        : operation == "login" ? 8000 : 15000;
     req.setTransferTimeout(timeoutMs);
     if (authorized) req.setRawHeader("Authorization", "Bearer " + m_token);
     const quint64 epoch = m_epoch;
@@ -46,13 +83,26 @@ void GatewayClient::request(const QByteArray &method, const QString &path, const
     // Login probes and probes during other requests stay isolated.
     const bool idleProbe = operation == "health" && authenticated() && m_requests.isEmpty();
     auto &http = operation == "health" && !idleProbe ? m_healthHttp : m_http;
-    if (operation == "health") req.setPriority(QNetworkRequest::LowPriority);
+    if (operation == "health" || operation == "rooms") req.setPriority(QNetworkRequest::LowPriority);
     if (operation == "room") req.setPriority(QNetworkRequest::HighPriority);
     const quint64 roomGeneration = m_roomGeneration;
+    const quint64 listGeneration = m_roomListGeneration;
     const int proxyType = static_cast<int>(http.proxy().type());
     QNetworkReply *reply = http.sendCustomRequest(req, method, body);
     m_requests.insert(reply);
     if (operation == "room") m_roomReply = reply;
+    if (operation == "leave") m_leaveReply = reply;
+    if (operation == "rooms") {
+        m_roomListReply = reply;
+        // The directory is polled. Bound the reply before allocating the JSON document.
+        reply->setReadBufferSize(maxRoomListBytes + 1);
+        connect(reply, &QNetworkReply::readyRead, reply, [reply] {
+            if (reply->bytesAvailable() > maxRoomListBytes) {
+                reply->setProperty("roomListTooLarge", true);
+                reply->abort();
+            }
+        });
+    }
     auto timings = QSharedPointer<QVariantMap>::create();
     timings->insert("phase", "connecting");
     auto mark = [clock, timings](const QString &phase) {
@@ -71,14 +121,17 @@ void GatewayClient::request(const QByteArray &method, const QString &path, const
         reply->abort();
     });
     deadline->start(timeoutMs);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, epoch, roomGeneration, operation, done, clock,
+    connect(reply, &QNetworkReply::finished, this, [this, reply, epoch, roomGeneration, listGeneration, operation, done, clock,
                                                   timings, method, path, body, authorized,
                                                   contentType, attempt, deadline, proxyType]() {
         deadline->stop();
         m_requests.remove(reply);
         if (reply == m_roomReply) m_roomReply = nullptr;
+        if (reply == m_leaveReply) m_leaveReply = nullptr;
+        if (reply == m_roomListReply) m_roomListReply = nullptr;
         const auto cancelled = [&] {
-            return epoch != m_epoch || (operation == "room" && roomGeneration != m_roomGeneration);
+            return epoch != m_epoch || (operation == "room" && roomGeneration != m_roomGeneration)
+                    || (operation == "rooms" && listGeneration != m_roomListGeneration);
         };
         if (operation == "health") m_healthPending = false;
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -121,10 +174,21 @@ void GatewayClient::request(const QByteArray &method, const QString &path, const
         }
         if (status == 401 && authorized && authenticated()) { logout(); Q_EMIT sessionExpired(); return; }
         if (status == 404 && operation == "avatar-fetch") { done(status, {}); return; }
+        if (operation == "rooms" && (reply->property("roomListTooLarge").toBool()
+                                    || data.size() > maxRoomListBytes)) {
+            Q_EMIT failed(operation, QStringLiteral("房间列表数据过大，请稍后刷新。"));
+            return;
+        }
         if (status < 200 || status >= 300 || error != QNetworkReply::NoError) {
             QString message = object(data).value("error").toString();
             if (status == 401 && operation == "login")
                 message = QStringLiteral("手机号或密码不正确，请检查后重试。");
+            else if ((status == 404 || status == 405) && operation == "rooms")
+                message = QStringLiteral("当前网关暂不支持房间列表。请升级网关，或输入房间号加入。");
+            else if (status == 404 && operation == "room")
+                message = QStringLiteral("房间已关闭或房间号有误，请刷新房间列表。");
+            else if (status == 409 && operation == "room")
+                message = QStringLiteral("房间已满，请选择其他房间。");
             else if (status >= 500)
                 message = QStringLiteral("网关或上游服务暂时不可用（HTTP %1，%2），请稍后重试。")
                         .arg(status).arg(reply->url().host());
@@ -175,6 +239,30 @@ void GatewayClient::fetchAvatar(qint64 id) {
     const quint64 version=m_avatarVersion;
     request("GET",QString("/v1/users/%1/avatar").arg(id),{},"avatar-fetch",[this,id,version](int,const QByteArray &data){if(version==m_avatarVersion)Q_EMIT avatarReceived(id,data);});
 }
+void GatewayClient::listRooms(const QString &cursor) {
+    cancelRoomList();
+    QString path = QStringLiteral("/v1/rooms");
+    if (!cursor.isEmpty()) {
+        if (!validRoomId(cursor)) {
+            Q_EMIT failed("rooms", QStringLiteral("房间列表分页参数无效，请刷新列表。"));
+            return;
+        }
+        path += QStringLiteral("?cursor=") + cursor;
+    }
+    request("GET", path, {}, "rooms", [this, cursor](int, const QByteArray &data) {
+        QList<RoomSummary> rooms;
+        QString nextCursor;
+        if (!parseRoomList(data, cursor, rooms, nextCursor)) {
+            Q_EMIT failed("rooms", QStringLiteral("网关返回的房间列表无效，请刷新列表。"));
+            return;
+        }
+        Q_EMIT roomsReceived(rooms, nextCursor);
+    });
+}
+void GatewayClient::cancelRoomList() {
+    ++m_roomListGeneration;
+    if (m_roomListReply) m_roomListReply->abort();
+}
 void GatewayClient::createRoom() {
     cancelRoomRequest();
     request("POST","/v1/rooms","{}","room",[this](int,const QByteArray &data){
@@ -201,10 +289,12 @@ void GatewayClient::cancelRoomRequest() {
 void GatewayClient::leaveRoom() {
     const QString id=m_room; m_room.clear();
     cancelRoomRequest();m_chatRetry.stop();if(m_chat){m_chat->disconnect(this);m_chat->close();m_chat->deleteLater();m_chat=nullptr;} if(id.isEmpty()||!authenticated())return;
-    request("POST",roomPath(id)+"/leave","{}","leave",[](int,const QByteArray &){});
+    request("POST", roomPath(id) + "/leave", "{}", "leave", [this](int, const QByteArray &) {
+        if (!leavePending()) Q_EMIT roomLeft();
+    });
 }
 void GatewayClient::logout() {
-    ++m_epoch;++m_roomGeneration;m_chatRetry.stop();
+    ++m_epoch;++m_roomGeneration;++m_roomListGeneration;m_chatRetry.stop();
     if(m_chat){m_chat->disconnect(this);m_chat->close();m_chat->deleteLater();m_chat=nullptr;}
     m_token.clear();m_room.clear();m_userId=0;
     const auto pending = m_requests;

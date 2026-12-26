@@ -4,7 +4,8 @@
 #include <QByteArray>
 #include <QDialog>
 #include <QImage>
-#include <QPushButton>
+
+class ReleaseUpdater;
 
 namespace Ui {
 class SetUserDialog;
@@ -17,10 +18,14 @@ class SetUserDialog : public QDialog
 signals:
     void SIG_userSetCommit(int iconid, QString name, QString feeling,
                            QByteArray avatarData, bool avatarChanged);
+    void installStarted();
 
 public:
     explicit SetUserDialog(QWidget *parent = nullptr);
     ~SetUserDialog();
+    void beginUserSession(int iconid, const QString &name);
+    void checkForUpdatesOnShow();
+    void setUpdatesPaused(bool paused);
 
 private slots:
     void on_pb_commit_clicked();
@@ -39,7 +44,7 @@ private:
     void setCustomAvatar(const QImage &avatar, bool changed);
 
     Ui::SetUserDialog *ui;
-    QPushButton *m_uploadAvatarButton;
+    ReleaseUpdater *m_updates;
 
     int m_iconid;
     int m_uploadedAvatarIndex;

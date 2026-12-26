@@ -30,54 +30,16 @@ bool outputMatchesRequestedName(const QString &requested, const QRect &requested
                                 description.DesktopCoordinates.top,
                                 description.DesktopCoordinates.right - description.DesktopCoordinates.left,
                                 description.DesktopCoordinates.bottom - description.DesktopCoordinates.top);
-    if (!requestedGeometry.isEmpty() && desktopGeometry == requestedGeometry) {
-        return true;
-    }
-    if (requested.isEmpty()) {
-        return true;
-    }
-    const QString dxgiName = QString::fromWCharArray(description.DeviceName);
-    if (requested.compare(dxgiName, Qt::CaseInsensitive) == 0 ||
-        requested.contains(dxgiName, Qt::CaseInsensitive) ||
-        dxgiName.contains(requested, Qt::CaseInsensitive)) {
-        return true;
-    }
-
-    // QScreen::name() normally returns the monitor model (for example
-    // "H27T22X"), while DXGI exposes the logical display name
-    // ("\\\\.\\DISPLAY1"). Resolve the model through the Win32 monitor
-    // device so physical screen selection maps to Desktop Duplication.
-    if (!description.Monitor) {
+    // A model name need not be unique and DISPLAY1 is a prefix of DISPLAY10.
+    // On Windows Qt keeps the native screen origin even for mixed DPI. Fall
+    // back to grabbing the selected QScreen when the mapping is ambiguous.
+    if (!description.AttachedToDesktop || requestedGeometry.isEmpty()
+        || desktopGeometry.topLeft() != requestedGeometry.topLeft())
         return false;
-    }
-    MONITORINFOEXW monitorInfo = {};
-    monitorInfo.cbSize = sizeof(monitorInfo);
-    if (!GetMonitorInfoW(description.Monitor, &monitorInfo)) {
-        return false;
-    }
-    const QString monitorDeviceName = QString::fromWCharArray(monitorInfo.szDevice);
-    DISPLAY_DEVICEW adapterDisplay = {};
-    adapterDisplay.cb = sizeof(adapterDisplay);
-    for (DWORD index = 0; EnumDisplayDevicesW(nullptr, index, &adapterDisplay, 0); ++index) {
-        if (monitorDeviceName.compare(QString::fromWCharArray(adapterDisplay.DeviceName),
-                                      Qt::CaseInsensitive) != 0) {
-            adapterDisplay = {};
-            adapterDisplay.cb = sizeof(adapterDisplay);
-            continue;
-        }
-        DISPLAY_DEVICEW monitorDisplay = {};
-        monitorDisplay.cb = sizeof(monitorDisplay);
-        if (EnumDisplayDevicesW(adapterDisplay.DeviceName, 0, &monitorDisplay, 0)) {
-            const QString model = QString::fromWCharArray(monitorDisplay.DeviceString);
-            if (requested.compare(model, Qt::CaseInsensitive) == 0 ||
-                requested.contains(model, Qt::CaseInsensitive) ||
-                model.contains(requested, Qt::CaseInsensitive)) {
-                return true;
-            }
-        }
-        return false;
-    }
-    return false;
+    const QString device = QString::fromWCharArray(description.DeviceName);
+    if (requested.startsWith(QStringLiteral(R"(\\.\DISPLAY)"), Qt::CaseInsensitive))
+        return device.compare(requested, Qt::CaseInsensitive) == 0;
+    return !requested.isEmpty() && desktopGeometry == requestedGeometry;
 }
 } // namespace
 
@@ -101,8 +63,7 @@ void DxgiDesktopCapture::reset()
 
 bool DxgiDesktopCapture::initialize(const QString &outputName, const QRect &screenGeometry)
 {
-    if (m_duplication && (outputName.isEmpty() || outputName == m_requestedOutputName)
-            && (screenGeometry.isEmpty() || screenGeometry == m_requestedGeometry)) {
+    if (m_duplication && outputName == m_requestedOutputName && screenGeometry == m_requestedGeometry) {
         return true;
     }
     if (!m_duplication && m_initFailure.isValid() && m_initFailure.elapsed() < 3000

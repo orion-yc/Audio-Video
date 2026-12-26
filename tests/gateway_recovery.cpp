@@ -111,6 +111,17 @@ int main(int argc, char **argv) {
     waitMs(350);
     check(gateway.authenticated() && gateway.roomId() == "fresh" && failures == 0 && rooms == 1,
           "cancelled room request cannot expire session or interfere with next room");
+    int leaves = 0;
+    QObject::connect(&gateway, &GatewayClient::roomLeft, &app, [&] { ++leaves; });
+    handler = [&](QTcpSocket *s, const QByteArray &path) {
+        if (path == "/v1/rooms/fresh/leave")
+            QTimer::singleShot(60, s, [s] { respond(s, 204, {}); });
+        else
+            respond(s, 404, "{}");
+    };
+    gateway.leaveRoom();
+    check(gateway.leavePending() && gateway.roomId().isEmpty(), "pending leave survives clearing local room");
+    check(waitFor([&] { return leaves == 1; }) && !gateway.leavePending(), "gateway confirms leave before exit");
     gateway.logout();
 
     int before = logins;
@@ -168,15 +179,25 @@ int main(int argc, char **argv) {
     gateway.login("test-phone", "test-password-secret");
     check(waitFor([&] { return loggedIn == 2; }, 18000) && logins == before + 2,
           "stalled login times out then retries successfully within total deadline");
-    gateway.logout();
 
+    // Exercise the two independent deadlines concurrently so the complete
+    // suite still fits within the Windows runner's 45-second limit.
+    GatewayClient stalledLogin;
+    stalledLogin.setBaseUrl(gateway.baseUrl());
+    int stalledFailures = 0;
+    QString loginError;
+    QObject::connect(&stalledLogin, &GatewayClient::failed, &app,
+                     [&](const QString &, const QString &error) { ++stalledFailures; loginError = error; });
     before = logins;
     int initialFailure = failures;
     handler = [&](QTcpSocket *, const QByteArray &) {};
-    gateway.login("test-phone", "test-password-secret");
-    check(waitFor([&] { return failures > initialFailure; }, 18000) && logins == before + 2,
+    gateway.listRooms();
+    stalledLogin.login("test-phone", "test-password-secret");
+    check(waitFor([&] { return stalledFailures > 0; }, 18000) && logins == before + 2 && stalledFailures == 1,
           "two stalled login attempts terminate with one failure");
-    check(lastFailure.contains(QString::fromUtf8("超时")), "timeout error explains gateway and retry");
+    check(loginError.contains(QString::fromUtf8("超时")), "timeout error explains gateway and retry");
+    check(failures == initialFailure + 1 && lastFailure.contains(QString::fromUtf8("超时"))
+          && gateway.authenticated(), "stalled directory times out without logging out");
     gateway.logout();
 
     before = logins;
@@ -188,6 +209,99 @@ int main(int argc, char **argv) {
     gateway.logout();
     waitMs(350);
     check(loggedIn == 2 && !gateway.authenticated(), "cancelled request cannot authenticate late");
+
+    int pages = 0, expired = 0, requests = 0;
+    QString cursor, lastOperation;
+    QList<RoomSummary> summaries;
+    QObject::connect(&gateway, &GatewayClient::roomsReceived, &app,
+                     [&](const QList<RoomSummary> &items, const QString &next) {
+        ++pages;
+        summaries = items;
+        cursor = next;
+    });
+    QObject::connect(&gateway, &GatewayClient::sessionExpired, &app, [&] { ++expired; });
+    QObject::connect(&gateway, &GatewayClient::failed, &app,
+                     [&](const QString &operation, const QString &) { lastOperation = operation; });
+    initialFailure = failures;
+    gateway.listRooms();
+    ++initialFailure;
+    check(failures == initialFailure && lastOperation == "rooms",
+          "room directory requires a login");
+    handler = [&](QTcpSocket *s, const QByteArray &) { respond(s, 200, success); };
+    gateway.login("test-phone", "test-password-secret");
+    check(waitFor([&] { return gateway.authenticated(); }), "room directory session ready");
+
+    const QByteArray firstPage = R"({"rooms":[{"room_id":"room-a","member_count":1,"capacity":6,"joined":false},{"room_id":"room-b","member_count":2,"capacity":2,"joined":true}],"next_cursor":"room-b"})";
+    const QByteArray emptyPage = R"({"rooms":[],"next_cursor":""})";
+    handler = [&](QTcpSocket *s, const QByteArray &path) {
+        ++requests;
+        const auto bytes = s->property("request").toByteArray();
+        check(bytes.startsWith("GET ") && bytes.toLower().contains("authorization: bearer test-session-secret"),
+              "room directory uses authenticated GET");
+        check(path == (requests == 1 ? "/v1/rooms" : "/v1/rooms?cursor=room-b"),
+              "cursor is sent as a query parameter");
+        respond(s, 200, requests == 1 ? firstPage : emptyPage);
+    };
+    gateway.listRooms();
+    check(waitFor([&] { return pages == 1; }) && cursor == "room-b" && summaries.size() == 2
+          && summaries[0].id == "room-a" && !summaries[0].joined && summaries[0].memberCount == 1
+          && summaries[1].joined && summaries[1].capacity == 2 && gateway.roomId().isEmpty(),
+          "room summaries include occupancy without joining a room");
+    gateway.listRooms(cursor);
+    check(waitFor([&] { return pages == 2; }) && cursor.isEmpty() && summaries.isEmpty(),
+          "an empty directory is a valid response");
+    gateway.listRooms("../bad?cursor=room-a");
+    ++initialFailure;
+    check(failures == initialFailure && requests == 2, "reject unsafe cursor locally");
+
+    auto expectDirectoryFailure = [&](const QByteArray &body, int code, const char *label) {
+        handler = [=](QTcpSocket *s, const QByteArray &) { respond(s, code, body); };
+        gateway.listRooms();
+        ++initialFailure;
+        check(waitFor([&] { return failures == initialFailure; }) && lastOperation == "rooms"
+              && pages == 2 && gateway.authenticated(), label);
+    };
+    expectDirectoryFailure("{}", 404, "older gateway preserves manual room entry");
+    check(lastFailure.contains(QString::fromUtf8("房间号")), "legacy gateway explains fallback");
+    expectDirectoryFailure("{}", 200, "missing directory data is not an empty list");
+    expectDirectoryFailure(QByteArray(firstPage).replace("room-a", "../bad"), 200, "reject unsafe room path");
+    expectDirectoryFailure(QByteArray(firstPage).replace("room-a", "room-b"), 200, "reject duplicate rooms");
+    expectDirectoryFailure(QByteArray(firstPage).replace("false", "0"), 200, "reject non-boolean membership");
+    expectDirectoryFailure(QByteArray(firstPage).replace(R"(capacity":6)", R"(capacity":0)"), 200, "reject invalid capacity");
+    expectDirectoryFailure(QByteArray(firstPage).replace(R"(member_count":1)", R"(member_count":0)"), 200, "reject empty active room");
+    expectDirectoryFailure(QByteArray(firstPage).replace(R"(cursor":"room-b)", R"(cursor":"room-a)"), 200, "reject inconsistent next cursor");
+    expectDirectoryFailure(QByteArray(70000, ' ') + emptyPage, 200, "bound the directory response size");
+
+    int delayed = 0;
+    handler = [&](QTcpSocket *s, const QByteArray &) {
+        ++delayed;
+        QTimer::singleShot(180, s, [s] { respond(s, 401, "{}"); });
+    };
+    gateway.listRooms();
+    check(waitFor([&] { return delayed == 1; }), "pending directory can be cancelled");
+    gateway.cancelRoomList();
+    handler = [&](QTcpSocket *s, const QByteArray &) { respond(s, 200, emptyPage); };
+    gateway.listRooms();
+    check(waitFor([&] { return pages == 3; }), "refresh succeeds after cancellation");
+    waitMs(250);
+    check(gateway.authenticated() && !expired && failures == initialFailure,
+          "cancelled room list cannot expire the session");
+    handler = [&](QTcpSocket *s, const QByteArray &) {
+        ++delayed;
+        QTimer::singleShot(180, s, [&, s] { respond(s, 200, firstPage); });
+    };
+    gateway.listRooms();
+    check(waitFor([&] { return delayed == 2; }), "directory in flight at logout");
+    gateway.logout();
+    handler = [&](QTcpSocket *s, const QByteArray &) { respond(s, 200, success); };
+    gateway.login("new-account", "test-password-secret");
+    check(waitFor([&] { return gateway.authenticated(); }), "new account signed in");
+    waitMs(250);
+    check(pages == 3 && failures == initialFailure, "logout discards the previous account's directory");
+    handler = [&](QTcpSocket *s, const QByteArray &) { respond(s, 401, "{}"); };
+    gateway.listRooms();
+    check(waitFor([&] { return expired == 1; }) && !gateway.authenticated(),
+          "current room directory handles an expired session");
 
     QByteArray json;
     for (const auto &entry : diagnostics) json += QJsonDocument::fromVariant(entry).toJson();

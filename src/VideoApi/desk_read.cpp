@@ -78,7 +78,10 @@ void Desk_Read::start()
 
 void Desk_Read::pause()
 {
+    if (!m_capturing) return;
     m_capturing = false;
+    // Release the native duplication and its last desktop image between shares.
+    QMetaObject::invokeMethod(m_worker, [this] { m_dxgiCapture->reset(); }, Qt::QueuedConnection);
     ++m_generation;
     m_timer->stop();
 }
@@ -98,35 +101,33 @@ void Desk_Read::setCaptureSettings(int maxWidth, int maxHeight, int frameRate)
     if (m_capturing) m_timer->start(qMax(1, 1000 / frameRate));
 }
 
-void Desk_Read::setCaptureScreenName(const QString &screenName)
+void Desk_Read::setCaptureScreen(QScreen *screen)
 {
-    if (m_captureScreenName == screenName) return;
+    if (m_screen == screen) return;
     ++m_generation;
-    m_captureScreenName = screenName;
+    m_screen = screen;
+    // A reconnected monitor can reuse a device name and geometry. Never reuse
+    // a cached desktop frame across explicit screen changes.
+    QMetaObject::invokeMethod(m_worker, [this] { m_dxgiCapture->reset(); }, Qt::QueuedConnection);
 }
 
 QScreen *Desk_Read::captureScreen() const
 {
-    const QString &screenName = m_captureScreenName;
-    if (!screenName.isEmpty()) {
-        const QList<QScreen *> screens = QGuiApplication::screens();
-        for (QScreen *screen : screens) {
-            if (screen && screen->name() == screenName) {
-                return screen;
-            }
-        }
-    }
-    return QGuiApplication::primaryScreen();
+    return m_screen && QGuiApplication::screens().contains(m_screen.data()) ? m_screen.data() : nullptr;
 }
 
 void Desk_Read::slot_scheduleFrame()
 {
     if (!m_capturing || m_frameQueued) return;
     QScreen *screen = captureScreen();
-    if (!screen) return;
+    if (!screen) {
+        pause();
+        Q_EMIT SIG_screenUnavailable();
+        return;
+    }
     // Only value types cross threads. A monitor can disappear during a capture.
     const FrameRequest request{m_generation, screen->name(), screen->geometry(),
-                               QCursor::pos(), m_limit};
+                               screen->devicePixelRatio(), QCursor::pos(), m_limit};
     m_frameQueued = QMetaObject::invokeMethod(m_worker, [this, request] {
         captureFrame(request);
     }, Qt::QueuedConnection);
@@ -138,7 +139,10 @@ void Desk_Read::captureFrame(const FrameRequest &request)
     QElapsedTimer captureTimer;
     captureTimer.start();
     DesktopCaptureTiming captureTiming;
-    const bool dxgiCaptured = m_dxgiCapture->capture(request.screen, request.geometry,
+    // The Windows virtual desktop keeps native origins, but QScreen sizes
+    // use logical pixels. DXGI enumerates the physical dimensions.
+    const QRect nativeGeometry(request.geometry.topLeft(), request.geometry.size() * request.devicePixelRatio);
+    const bool dxgiCaptured = m_dxgiCapture->capture(request.screen, nativeGeometry,
                                                       &image, &captureTiming);
     const QString backend = dxgiCaptured ? QStringLiteral("dxgi") : QStringLiteral("qscreen");
     if (backend != m_lastCaptureBackend) {
@@ -157,7 +161,8 @@ void Desk_Read::captureFrame(const FrameRequest &request)
                 deliverFrame(request.generation, {});
                 return;
             }
-            const QImage fallback = screen->grabWindow(0).toImage();
+            QImage fallback = screen->grabWindow(0).toImage();
+            fallback.setDevicePixelRatio(1.0); // Cursor overlay uses physical pixel coordinates.
             DesktopCaptureTiming timing;
             timing.captureUs = captureTimer.nsecsElapsed() / 1000;
             QMetaObject::invokeMethod(m_worker, [this, request, fallback, timing] {
@@ -203,6 +208,11 @@ void Desk_Read::deliverFrame(quint64 generation, const QImage &image)
     if (!m_capturing) return;
     if (generation != m_generation) {
         slot_scheduleFrame();
+        return;
+    }
+    if (!captureScreen()) {
+        pause();
+        Q_EMIT SIG_screenUnavailable();
         return;
     }
     if (!image.isNull()) Q_EMIT SIG_screenFrame(image);

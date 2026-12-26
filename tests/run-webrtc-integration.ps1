@@ -15,7 +15,8 @@ $command = 'call "{0}" -arch=x64 -host_arch=x64 && cd /d "{1}" && "{2}" "{3}" -s
     $VsDevCmd, $build, $qmake, (Join-Path $PSScriptRoot 'webrtc_integration.pro'), $sdk
 & cmd.exe /d /c $command
 if ($LASTEXITCODE -ne 0) { throw 'Integration test build failed' }
-$env:PATH = (Join-Path $QtRoot 'bin') + ';' + (Join-Path $sdk 'bin') + ';' + $env:PATH
+$ffmpeg = Join-Path $project 'third_party\ffmpeg-master-latest-win64-lgpl-shared\bin'
+$env:PATH = (Join-Path $QtRoot 'bin') + ';' + (Join-Path $sdk 'bin') + ';' + $ffmpeg + ';' + $env:PATH
 & (Join-Path $build 'release\webrtc_integration.exe') $GatewayUrl $LiveKitUrl `
     (Join-Path $PSScriptRoot 'fixtures\webrtc-idr.h264') (Join-Path $build 'report.json')
 if ($LASTEXITCODE -ne 0) { throw 'Integration test failed' }

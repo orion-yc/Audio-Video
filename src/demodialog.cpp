@@ -1,8 +1,41 @@
 #include "demodialog.h"
 #include "ui_demodialog.h"
+#include "room_directory.h"
+#include <QPainter>
+#include <QScreen>
 
 #include <QIcon>
 #include <QPixmap>
+
+namespace {
+constexpr int compactHeight = 52 + 96 + 158;
+
+enum class LobbyAction { Join, Create, Rooms };
+QIcon lobbyIcon(LobbyAction action)
+{
+    QPixmap icon(72, 72);
+    icon.fill(Qt::transparent);
+    QPainter painter(&icon);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.scale(3, 3);
+    painter.setPen(QPen(QColor("#F26368"), 1.9, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    if (action == LobbyAction::Rooms) {
+        for (int x : {3, 14})
+            for (int y : {3, 14})
+                painter.drawRoundedRect(QRectF(x, y, 7, 7), 1.5, 1.5);
+    } else if (action == LobbyAction::Create) {
+        painter.drawRoundedRect(QRectF(3, 3, 18, 18), 4, 4);
+        painter.drawLine(7, 12, 17, 12);
+        painter.drawLine(12, 7, 12, 17);
+    } else {
+        painter.drawPolyline(QPolygon({{10, 3}, {20, 3}, {20, 21}, {10, 21}}));
+        painter.drawLine(2, 12, 14, 12);
+        painter.drawPolyline(QPolygon({{9, 7}, {14, 12}, {9, 17}}));
+    }
+    painter.end();
+    return QIcon(icon);
+}
+}
 
 demoDialog::demoDialog(QWidget *parent)
     : CustomMoveDialog(parent)
@@ -12,8 +45,8 @@ demoDialog::demoDialog(QWidget *parent)
     ui->setupUi(this);
 
     setWindowTitle("Audio-Video");
-    resize(540, 640);
-    setMinimumSize(480, 560);
+    setMinimumWidth(480);
+    resize(540, compactHeight);
 
     ui->wdg_title->setFixedHeight(52);
     ui->wdg_user->setFixedHeight(96);
@@ -24,24 +57,63 @@ demoDialog::demoDialog(QWidget *parent)
     ui->horizontalLayout_3->setContentsMargins(22, 18, 22, 18);
     ui->horizontalLayout_3->setSpacing(12);
 
-    const QSize actionSize(150, 112);
-    ui->pb_join->setFixedSize(actionSize);
-    ui->pb_create->setFixedSize(actionSize);
-    ui->pb_history->setFixedSize(actionSize);
-    ui->pb_join->setIconSize(QSize(30, 30));
-    ui->pb_create->setIconSize(QSize(30, 30));
-    ui->pb_history->setIconSize(QSize(30, 30));
-    ui->pb_history->setEnabled(false);
-    ui->pb_history->setToolTip("房间记录暂不可用");
+    for (auto *button : {ui->pb_join, ui->pb_create, ui->pb_rooms}) {
+        button->setMinimumWidth(120);
+        button->setMaximumWidth(150);
+        button->setFixedHeight(112);
+        button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        button->setIconSize(QSize(30, 30));
+    }
+    ui->pb_join->setIcon(lobbyIcon(LobbyAction::Join));
+    ui->pb_create->setIcon(lobbyIcon(LobbyAction::Create));
+    ui->pb_rooms->setIcon(lobbyIcon(LobbyAction::Rooms));
+    ui->pb_rooms->setCheckable(true);
+    ui->pb_rooms->setEnabled(false);
+    ui->pb_rooms->setToolTip("旧版 TCP 服务不支持查看房间，请通过房间号加入");
+    connect(ui->pb_rooms, &QToolButton::toggled, this, &demoDialog::toggleRoomDirectory);
+    toggleRoomDirectory(false);
     ui->pb_setup->setIcon(QIcon());
     ui->pb_setup->setText("设置");
     ui->pb_setup->setFixedSize(52, 32);
-    ui->pb_setup->setToolTip("个人设置");
+    ui->pb_setup->setToolTip("个人资料和软件更新");
     connect(ui->pb_setup, &QPushButton::clicked, this, &demoDialog::on_pb_icon_clicked);
 
-    ui->horizontalLayout->insertWidget(0, m_latencyLabel);
+    ui->horizontalLayout->insertWidget(3, m_latencyLabel);
 
     this->setWindowFlags(Qt::FramelessWindowHint);
+}
+
+RoomDirectory *demoDialog::roomDirectory() const
+{
+    return ui->wdg_bottom;
+}
+
+void demoDialog::enableRoomDirectory()
+{
+    ui->pb_rooms->setEnabled(true);
+    ui->pb_rooms->setToolTip("查看服务器上的所有房间");
+    ui->pb_create->setToolTip("已登录的用户可以在房间列表中找到并加入新会议");
+}
+
+void demoDialog::collapseRoomDirectory()
+{
+    ui->pb_rooms->setChecked(false);
+}
+
+void demoDialog::toggleRoomDirectory(bool show)
+{
+    ui->wdg_bottom->setVisible(show);
+    setSizeGripEnabled(show);
+    if (!show) {
+        setFixedHeight(compactHeight);
+        return;
+    }
+    setMaximumHeight(QWIDGETSIZE_MAX);
+    setMinimumHeight(compactHeight + ui->wdg_bottom->minimumHeight());
+    const QRect available = screen()->availableGeometry();
+    resize(width(), qMin(640, available.height()));
+    if (geometry().bottom() > available.bottom())
+        move(x(), qMax(available.top(), available.bottom() - height() + 1));
 }
 
 void demoDialog::slot_setLatency(int latencyMs, const QString &source)
@@ -54,18 +126,18 @@ demoDialog::~demoDialog()
     delete ui;
 }
 
+void demoDialog::showEvent(QShowEvent *event)
+{
+    CustomMoveDialog::showEvent(event);
+    Q_EMIT SIG_lobbyShown();
+}
+
 void demoDialog::closeEvent(QCloseEvent *event)
 {
-    if(QMessageBox::question(this, "提示", "是否关闭") == QMessageBox::Yes)
-    {
-        // 关闭
-        // event->accept();
+    // CKernal finishes any outstanding leave before quitting the event loop.
+    event->ignore();
+    if (QMessageBox::question(this, "提示", "是否关闭") == QMessageBox::Yes)
         Q_EMIT SIG_close();
-    }
-    else{
-        // 忽略
-        event->ignore();
-    }
 }
 
 // 最小化
@@ -120,6 +192,8 @@ void demoDialog::on_pb_icon_clicked()
 
 void demoDialog::slot_setPushButton_enable(bool flag)
 {
+    Q_EMIT SIG_updatesPaused(!flag);
+    ui->wdg_bottom->setJoinEnabled(flag);
     ui->pb_create->setEnabled(flag);
     ui->pb_join->setEnabled(flag);
 }

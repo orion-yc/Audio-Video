@@ -3,196 +3,164 @@
  <class>SetUserDialog</class>
  <widget class="QDialog" name="SetUserDialog">
   <property name="geometry">
-   <rect>
-    <x>0</x>
-    <y>0</y>
-    <width>360</width>
-    <height>300</height>
-   </rect>
+   <rect><x>0</x><y>0</y><width>492</width><height>454</height></rect>
   </property>
   <property name="minimumSize">
-   <size>
-    <width>360</width>
-    <height>300</height>
-   </size>
-  </property>
-  <property name="maximumSize">
-   <size>
-    <width>360</width>
-    <height>300</height>
-   </size>
+   <size><width>460</width><height>0</height></size>
   </property>
   <property name="windowTitle">
-   <string>Dialog</string>
+   <string>设置</string>
   </property>
-  <widget class="QPushButton" name="pb_clear">
-   <property name="geometry">
-    <rect>
-     <x>170</x>
-     <y>260</y>
-     <width>80</width>
-     <height>30</height>
-    </rect>
-   </property>
-   <property name="minimumSize">
-    <size>
-     <width>0</width>
-     <height>30</height>
-    </size>
-   </property>
-   <property name="text">
-    <string>清空</string>
-   </property>
-  </widget>
-  <widget class="QPushButton" name="pb_commit">
-   <property name="geometry">
-    <rect>
-     <x>270</x>
-     <y>260</y>
-     <width>80</width>
-     <height>30</height>
-    </rect>
-   </property>
-   <property name="minimumSize">
-    <size>
-     <width>0</width>
-     <height>30</height>
-    </size>
-   </property>
-   <property name="text">
-    <string>提交</string>
-   </property>
-  </widget>
-  <widget class="QWidget" name="">
-   <property name="geometry">
-    <rect>
-     <x>10</x>
-     <y>10</y>
-     <width>341</width>
-     <height>231</height>
-    </rect>
-   </property>
-   <layout class="QGridLayout" name="gridLayout">
-    <item row="0" column="0">
-     <widget class="QLabel" name="lb_icon">
-      <property name="minimumSize">
-       <size>
-        <width>0</width>
-        <height>30</height>
-       </size>
-      </property>
-      <property name="maximumSize">
-       <size>
-        <width>16777215</width>
-        <height>30</height>
-       </size>
-      </property>
-      <property name="text">
-       <string>用户头像</string>
-      </property>
-     </widget>
-    </item>
-    <item row="0" column="1">
-     <widget class="QComboBox" name="cbx_icon">
-      <property name="minimumSize">
-       <size>
-        <width>91</width>
-        <height>60</height>
-       </size>
-      </property>
-      <property name="maximumSize">
-       <size>
-        <width>91</width>
-        <height>60</height>
-       </size>
-      </property>
-      <property name="iconSize">
-       <size>
-        <width>60</width>
-        <height>60</height>
-       </size>
-      </property>
-     </widget>
-    </item>
-    <item row="1" column="0">
-     <widget class="QLabel" name="lb_name">
-      <property name="minimumSize">
-       <size>
-        <width>0</width>
-        <height>30</height>
-       </size>
-      </property>
-      <property name="maximumSize">
-       <size>
-        <width>16777215</width>
-        <height>30</height>
-       </size>
-      </property>
-      <property name="text">
-       <string>用户昵称</string>
-      </property>
-     </widget>
-    </item>
-    <item row="1" column="1">
-     <widget class="QLineEdit" name="le_name">
-      <property name="minimumSize">
-       <size>
-        <width>0</width>
-        <height>30</height>
-       </size>
-      </property>
-      <property name="maximumSize">
-       <size>
-        <width>16777215</width>
-        <height>30</height>
-       </size>
-      </property>
-     </widget>
-    </item>
-    <item row="2" column="0">
-     <widget class="QLabel" name="lb_feeling">
-      <property name="minimumSize">
-       <size>
-        <width>0</width>
-        <height>30</height>
-       </size>
-      </property>
-      <property name="maximumSize">
-       <size>
-        <width>16777215</width>
-        <height>30</height>
-       </size>
-      </property>
-      <property name="text">
-       <string>个性签名</string>
-      </property>
-     </widget>
-    </item>
-    <item row="2" column="1">
-     <widget class="QLineEdit" name="le_feeling">
-      <property name="minimumSize">
-       <size>
-        <width>0</width>
-        <height>30</height>
-       </size>
-      </property>
-      <property name="maximumSize">
-       <size>
-        <width>16777215</width>
-        <height>30</height>
-       </size>
-      </property>
-      <property name="text">
-       <string>比较懒，什么也没写</string>
-      </property>
-      <property name="clearButtonEnabled">
-       <bool>true</bool>
-      </property>
-     </widget>
-    </item>
-   </layout>
-  </widget>
+  <layout class="QVBoxLayout" name="settingsLayout">
+   <property name="spacing"><number>16</number></property>
+   <property name="leftMargin"><number>24</number></property>
+   <property name="topMargin"><number>22</number></property>
+   <property name="rightMargin"><number>24</number></property>
+   <property name="bottomMargin"><number>22</number></property>
+   <item>
+    <widget class="QLabel" name="lb_profileTitle">
+     <property name="text"><string>个人资料</string></property>
+    </widget>
+   </item>
+   <item>
+    <layout class="QGridLayout" name="gridLayout" columnstretch="0,1">
+     <property name="horizontalSpacing"><number>18</number></property>
+     <property name="verticalSpacing"><number>12</number></property>
+     <item row="0" column="0">
+      <widget class="QLabel" name="lb_avatarLabel">
+       <property name="text"><string>用户头像</string></property>
+       <property name="buddy"><cstring>cbx_icon</cstring></property>
+      </widget>
+     </item>
+     <item row="0" column="1">
+      <layout class="QHBoxLayout" name="avatarLayout">
+       <property name="spacing"><number>12</number></property>
+       <item>
+        <widget class="QComboBox" name="cbx_icon">
+         <property name="minimumSize"><size><width>154</width><height>62</height></size></property>
+         <property name="toolTip"><string>选择内置头像</string></property>
+         <property name="iconSize"><size><width>48</width><height>48</height></size></property>
+         <property name="maxVisibleItems"><number>6</number></property>
+        </widget>
+       </item>
+       <item>
+        <widget class="QPushButton" name="pb_uploadAvatar">
+         <property name="text"><string>上传头像</string></property>
+         <property name="autoDefault"><bool>false</bool></property>
+        </widget>
+       </item>
+       <item>
+        <spacer name="avatarSpacer">
+         <property name="orientation"><enum>Qt::Horizontal</enum></property>
+         <property name="sizeHint" stdset="0"><size><width>0</width><height>0</height></size></property>
+        </spacer>
+       </item>
+      </layout>
+     </item>
+     <item row="1" column="0">
+      <widget class="QLabel" name="lb_nicknameLabel">
+       <property name="text"><string>用户昵称</string></property>
+       <property name="buddy"><cstring>le_name</cstring></property>
+      </widget>
+     </item>
+     <item row="1" column="1">
+      <widget class="QLineEdit" name="le_name">
+       <property name="placeholderText"><string>请输入昵称</string></property>
+       <property name="clearButtonEnabled"><bool>true</bool></property>
+      </widget>
+     </item>
+     <item row="2" column="0">
+      <widget class="QLabel" name="lb_feeling">
+       <property name="text"><string>个性签名</string></property>
+       <property name="buddy"><cstring>le_feeling</cstring></property>
+      </widget>
+     </item>
+     <item row="2" column="1">
+      <widget class="QLineEdit" name="le_feeling">
+       <property name="text"><string>比较懒，什么也没写</string></property>
+       <property name="placeholderText"><string>请输入个性签名</string></property>
+       <property name="clearButtonEnabled"><bool>true</bool></property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <layout class="QHBoxLayout" name="profileActions">
+     <property name="spacing"><number>10</number></property>
+     <item>
+      <spacer name="actionsSpacer">
+       <property name="orientation"><enum>Qt::Horizontal</enum></property>
+       <property name="sizeHint" stdset="0"><size><width>0</width><height>0</height></size></property>
+      </spacer>
+     </item>
+     <item>
+      <widget class="QPushButton" name="pb_clear">
+       <property name="minimumSize"><size><width>80</width><height>0</height></size></property>
+       <property name="text"><string>清空</string></property>
+       <property name="autoDefault"><bool>false</bool></property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="pb_commit">
+       <property name="minimumSize"><size><width>102</width><height>0</height></size></property>
+       <property name="text"><string>保存资料</string></property>
+       <property name="default"><bool>true</bool></property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <widget class="QFrame" name="updatePanel">
+     <layout class="QGridLayout" name="updateLayout" columnstretch="1,0">
+      <property name="leftMargin"><number>16</number></property>
+      <property name="topMargin"><number>14</number></property>
+      <property name="rightMargin"><number>16</number></property>
+      <property name="bottomMargin"><number>14</number></property>
+      <property name="horizontalSpacing"><number>12</number></property>
+      <property name="verticalSpacing"><number>6</number></property>
+      <item row="0" column="0">
+       <widget class="QLabel" name="lb_updateTitle">
+        <property name="text"><string>软件更新</string></property>
+       </widget>
+      </item>
+      <item row="1" column="0">
+       <widget class="QLabel" name="lb_updateVersion">
+        <property name="textFormat"><enum>Qt::PlainText</enum></property>
+       </widget>
+      </item>
+      <item row="0" column="1" rowspan="2">
+       <widget class="QToolButton" name="pb_update">
+        <property name="minimumSize"><size><width>104</width><height>40</height></size></property>
+        <property name="text"><string>检查更新</string></property>
+        <property name="toolButtonStyle"><enum>Qt::ToolButtonTextOnly</enum></property>
+       </widget>
+      </item>
+      <item row="2" column="0" colspan="2">
+       <widget class="QCheckBox" name="cb_autoUpdate">
+        <property name="text"><string>每天自动检查 GitHub 稳定版</string></property>
+       </widget>
+      </item>
+      <item row="3" column="0" colspan="2">
+       <widget class="QLabel" name="lb_updateStatus">
+        <property name="textFormat"><enum>Qt::PlainText</enum></property>
+        <property name="wordWrap"><bool>true</bool></property>
+       </widget>
+      </item>
+     </layout>
+    </widget>
+   </item>
+  </layout>
  </widget>
+ <tabstops>
+  <tabstop>cbx_icon</tabstop>
+  <tabstop>pb_uploadAvatar</tabstop>
+  <tabstop>le_name</tabstop>
+  <tabstop>le_feeling</tabstop>
+  <tabstop>pb_clear</tabstop>
+  <tabstop>pb_commit</tabstop>
+  <tabstop>pb_update</tabstop>
+  <tabstop>cb_autoUpdate</tabstop>
+ </tabstops>
  <resources/>
  <connections/>
 </ui>

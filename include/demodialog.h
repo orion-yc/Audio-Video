@@ -8,6 +8,8 @@
 #include "customwidget.h"
 #include "latencylabel.h"
 
+class RoomDirectory;
+
 QT_BEGIN_NAMESPACE
 namespace Ui { class demoDialog; }
 QT_END_NAMESPACE
@@ -19,8 +21,13 @@ class demoDialog : public CustomMoveDialog
 public:
     demoDialog(QWidget *parent = nullptr);
     ~demoDialog();
+    RoomDirectory *roomDirectory() const;
+    void enableRoomDirectory();
+    void collapseRoomDirectory();
 signals:
     void SIG_close();
+    void SIG_lobbyShown();
+    void SIG_updatesPaused(bool paused);
     void SIG_joinRoom();
     void SIG_createRoom();
     void SIG_setUser();
@@ -45,6 +52,8 @@ public slots:
     void slot_setAvatarImage(const QImage &avatar);
     void slot_setLatency(int latencyMs, const QString &source = {});
 private:
+    void showEvent(QShowEvent *event) override;
+    void toggleRoomDirectory(bool show);
     Ui::demoDialog *ui;
     LatencyLabel *m_latencyLabel;
     int m_iconid;

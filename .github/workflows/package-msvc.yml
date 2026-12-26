@@ -104,12 +104,17 @@ jobs:
       - name: Test H.264 encode and decode
         run: .\tests\run-h264-smoke.ps1 -QtRoot $env:QT_ROOT_DIR -VsDevCmd $env:VS_DEV_CMD
 
+      - name: Compile shared client library
+        run: |
+          .\packaging\build-qmake-msvc.ps1 -ProjectFile "$PWD\client-core.pro" `
+              -BuildDir "$PWD\build-msvc-core" -QtRoot $env:QT_ROOT_DIR -VsDevCmd $env:VS_DEV_CMD
+
       - name: Test network recovery
-        run: .\tests\run-network-recovery.ps1 -QtRoot $env:QT_ROOT_DIR -VsDevCmd $env:VS_DEV_CMD
+        run: .\tests\run-network-recovery.ps1 -UseClientCore -QtRoot $env:QT_ROOT_DIR -VsDevCmd $env:VS_DEV_CMD
 
       - name: Build and package
         run: |
-          .\packaging\build-release-msvc.ps1 -Version $env:PACKAGE_VERSION `
+          .\packaging\build-release-msvc.ps1 -UseClientCore -Version $env:PACKAGE_VERSION `
               -QtRoot $env:QT_ROOT_DIR -VsDevCmd $env:VS_DEV_CMD
 
       - name: Verify packages and upgrade behavior

@@ -190,7 +190,7 @@ bool H264Encoder::openEncoder(const char *encoderName, const QImage &image,
     m_desktopContent = desktopContent;
     m_backendName = QString::fromLatin1(encoderName);
     qInfo() << "H.264 encoder selected:" << m_backendName
-            << m_size << frameRate << "fps" << bitRate / 1000000 << "Mbps";
+            << m_size << frameRate << "fps" << bitRate / 1000000.0 << "Mbps";
     DiagnosticLogger::instance().logEvent(QStringLiteral("h264_encoder_selected"),
                                           {{QStringLiteral("encoder"), m_backendName},
                                            {QStringLiteral("width"), m_size.width()},
@@ -395,12 +395,18 @@ bool H264Decoder::ensureOpened()
     m_frame = av_frame_alloc();
     m_packet = av_packet_alloc();
     if (!m_context || !m_frame || !m_packet) {
+        av_packet_free(&m_packet);
+        av_frame_free(&m_frame);
+        avcodec_free_context(&m_context);
         return false;
     }
 
     const int openResult = avcodec_open2(m_context, codec, nullptr);
     if (openResult < 0) {
         qWarning().noquote() << "Unable to open H.264 decoder:" << ffmpegError(openResult);
+        av_packet_free(&m_packet);
+        av_frame_free(&m_frame);
+        avcodec_free_context(&m_context);
         return false;
     }
     return true;
@@ -450,10 +456,11 @@ bool H264Decoder::decode(const QByteArray &encoded, QImage *image)
         }
 
         QImage rgb(frameSize, QImage::Format_RGB888);
-        uint8_t *targetData[] = { rgb.bits() };
-        const int targetStride[] = { static_cast<int>(rgb.bytesPerLine()) };
-        sws_scale(m_scaler, m_frame->data, m_frame->linesize, 0, frameSize.height(),
-                  targetData, targetStride);
+        if (rgb.isNull()) return false;
+        uint8_t *targetData[4] = { rgb.bits() };
+        const int targetStride[4] = { static_cast<int>(rgb.bytesPerLine()) };
+        if (sws_scale(m_scaler, m_frame->data, m_frame->linesize, 0, frameSize.height(),
+                      targetData, targetStride) != frameSize.height()) return false;
         *image = rgb;
         m_size = frameSize;
         m_pixelFormat = m_frame->format;

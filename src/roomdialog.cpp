@@ -18,6 +18,7 @@
 #include <QTextEdit>
 #include <QTextCursor>
 #include <QTime>
+#include <QTimer>
 #include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -42,7 +43,10 @@ RoomDialog::RoomDialog(QWidget *parent) :
     ui->horizontalLayout_3->setSpacing(14);
     ui->horizontalLayout_3->setStretch(0, 1);
     ui->horizontalLayout_3->setStretch(1, 0);
-    ui->horizontalLayout_2->setContentsMargins(18, 12, 18, 12);
+    ui->horizontalSpacer->changeSize(0, 0, QSizePolicy::Expanding, QSizePolicy::Minimum);
+    ui->bottomLayout->setContentsMargins(18, 10, 18, 10);
+    ui->bottomLayout->setSpacing(6);
+    ui->horizontalLayout_2->setContentsMargins(0, 0, 0, 0);
     ui->horizontalLayout_2->setSpacing(10);
     ui->sa_userList->setFixedWidth(264);
     ui->pb_quit->setFixedSize(86, 36);
@@ -66,13 +70,42 @@ RoomDialog::RoomDialog(QWidget *parent) :
     });
 
     ui->horizontalLayout->insertWidget(0, m_latencyLabel);
-    m_mediaStatus = new QLabel("视频未连接", this);
-    ui->horizontalLayout->insertWidget(1, m_mediaStatus);
-    m_deskStatusLabel = new QLabel("共享 未开始", this);
+    m_statusPanel = new QFrame(this);
+    m_statusPanel->setObjectName("networkPanel");
+    m_statusPanel->setStyleSheet(QStringLiteral(
+        "QFrame#networkPanel { background: #191D23; border-bottom: 1px solid #343A43; }"
+        "QLabel#networkStats { color: #BBDDFE; font-weight: 600; }"));
+    auto *panelLayout = new QVBoxLayout(m_statusPanel);
+    panelLayout->setContentsMargins(18, 8, 18, 10);
+    panelLayout->setSpacing(5);
+    auto *summary = new QHBoxLayout;
+    m_mediaStatus = new QLabel("视频未连接", m_statusPanel);
+    m_mediaStatus->setTextFormat(Qt::PlainText);
+    m_mediaStatus->setWordWrap(true);
+    summary->addWidget(m_mediaStatus, 1);
+    m_shareMode = new QComboBox(m_statusPanel);
+    m_shareMode->setObjectName("shareMode");
+    m_shareMode->addItems({"共享 · 画质优先", "共享 · 流畅优先", "共享 · 智能调节"});
+    m_shareMode->setToolTip("画质优先保持设置。流畅优先快速降码率，智能调节等待持续拥塞后分级调整。");
+    m_shareMode->hide();
+    connect(m_shareMode, &QComboBox::currentIndexChanged, this, &RoomDialog::SIG_shareModeChanged);
+    summary->addWidget(m_shareMode);
+    panelLayout->addLayout(summary);
+    m_networkStats = new QLabel(m_statusPanel);
+    m_networkStats->setObjectName("networkStats");
+    m_networkStats->setWordWrap(true);
+    m_networkStats->hide();
+    m_statsExpiry = new QTimer(this);
+    m_statsExpiry->setObjectName("networkStatsExpiry");
+    m_statsExpiry->setSingleShot(true);
+    connect(m_statsExpiry, &QTimer::timeout, this, &RoomDialog::clearNetworkStats);
+    panelLayout->addWidget(m_networkStats);
+    m_deskStatusLabel = new QLabel("共享 未开始", m_statusPanel);
     m_deskStatusLabel->setObjectName("lb_deskStatus");
-    m_deskStatusLabel->setMinimumHeight(28);
+    m_deskStatusLabel->setWordWrap(true);
     m_deskStatusLabel->setToolTip("桌面共享的实际编码状态");
-    ui->horizontalLayout->insertWidget(1, m_deskStatusLabel);
+    panelLayout->addWidget(m_deskStatusLabel);
+    ui->verticalLayout->insertWidget(1, m_statusPanel);
     setTopStatusVisible(false);
     connect(m_latencyLabel, &LatencyLabel::clicked, this, [this]() {
         setTopStatusVisible(!m_topStatusVisible);
@@ -111,11 +144,11 @@ RoomDialog::RoomDialog(QWidget *parent) :
     frameRateLabel->setMinimumHeight(28);
     m_deskFrameRateCombo = new QComboBox(this);
     m_deskFrameRateCombo->setMinimumHeight(28);
-    m_deskFrameRateCombo->setFixedWidth(72);
+    m_deskFrameRateCombo->setFixedWidth(68);
     m_deskFrameRateCombo->setToolTip("选择桌面共享帧率");
-    m_deskFrameRateCombo->addItem("15 FPS", 15);
-    m_deskFrameRateCombo->addItem("30 FPS", 30);
-    m_deskFrameRateCombo->addItem("60 FPS", 60);
+    m_deskFrameRateCombo->addItem("15", 15);
+    m_deskFrameRateCombo->addItem("30", 30);
+    m_deskFrameRateCombo->addItem("60", 60);
     m_deskFrameRateCombo->setCurrentIndex(2);
 
     auto *screenLabel = new QLabel("屏幕", this);
@@ -124,7 +157,9 @@ RoomDialog::RoomDialog(QWidget *parent) :
     m_deskScreenCombo->setMinimumHeight(28);
     m_deskScreenCombo->setFixedWidth(148);
     m_deskScreenCombo->setToolTip("选择要共享的物理显示器");
-    refreshDesktopScreens();
+    m_deskScreenCombo->setObjectName("desktopScreen");
+    m_deskScreenCombo->setPlaceholderText("请选择显示器");
+    refreshDesktopScreens(true);
 
     m_systemAudioCheck = new QCheckBox("系统声音", this);
     m_systemAudioCheck->setMinimumHeight(28);
@@ -138,13 +173,22 @@ RoomDialog::RoomDialog(QWidget *parent) :
     m_systemAudioCombo->installEventFilter(this);
     setSystemAudioControlsEnabled(false);
 
-    int desktopControlIndex = ui->horizontalLayout_2->indexOf(ui->cb_desk) + 1;
-    ui->horizontalLayout_2->insertWidget(desktopControlIndex++, qualityLabel);
-    ui->horizontalLayout_2->insertWidget(desktopControlIndex++, m_deskResolutionCombo);
-    ui->horizontalLayout_2->insertWidget(desktopControlIndex++, frameRateLabel);
-    ui->horizontalLayout_2->insertWidget(desktopControlIndex++, m_deskFrameRateCombo);
-    ui->horizontalLayout_2->insertWidget(desktopControlIndex++, screenLabel);
-    ui->horizontalLayout_2->insertWidget(desktopControlIndex, m_deskScreenCombo);
+    m_shareTools = new QHBoxLayout;
+    m_shareTools->setSpacing(10);
+    ui->horizontalLayout_2->removeWidget(ui->cb_desk);
+    ui->horizontalLayout_2->removeWidget(ui->lb_moji);
+    ui->horizontalLayout_2->removeWidget(ui->cbx_moji);
+    m_shareTools->addWidget(ui->cb_desk);
+    m_shareTools->addWidget(qualityLabel);
+    m_shareTools->addWidget(m_deskResolutionCombo);
+    m_shareTools->addWidget(frameRateLabel);
+    m_shareTools->addWidget(m_deskFrameRateCombo);
+    m_shareTools->addWidget(screenLabel);
+    m_shareTools->addWidget(m_deskScreenCombo);
+    m_shareTools->addWidget(ui->lb_moji);
+    m_shareTools->addWidget(ui->cbx_moji);
+    m_shareTools->addStretch();
+    ui->horizontalLayout_2->insertLayout(ui->horizontalLayout_2->indexOf(ui->cb_audio) + 1, m_shareTools);
     const int audioControlIndex = ui->horizontalLayout_2->indexOf(ui->cb_audio) + 1;
     ui->horizontalLayout_2->insertWidget(audioControlIndex, m_systemAudioCheck);
     ui->horizontalLayout_2->insertWidget(audioControlIndex + 1, m_systemAudioCombo);
@@ -165,13 +209,10 @@ RoomDialog::RoomDialog(QWidget *parent) :
     connect(m_deskScreenCombo, qOverload<int>(&QComboBox::currentIndexChanged),
             this, [this](int) { emitDesktopShareScreen(); });
     if (auto *guiApp = qobject_cast<QGuiApplication *>(QCoreApplication::instance())) {
-        connect(guiApp, &QGuiApplication::screenAdded, this, [this](QScreen *) {
+        connect(guiApp, &QGuiApplication::screenAdded, this, [this] { refreshDesktopScreens(); });
+        connect(guiApp, &QGuiApplication::screenRemoved, this, [this](QScreen *removed) {
+            if (desktopShareScreen() == removed) slot_desktopScreenLost();
             refreshDesktopScreens();
-            emitDesktopShareScreen();
-        });
-        connect(guiApp, &QGuiApplication::screenRemoved, this, [this](QScreen *) {
-            refreshDesktopScreens();
-            emitDesktopShareScreen();
         });
     }
 
@@ -257,26 +298,33 @@ RoomDialog::RoomDialog(QWidget *parent) :
 
     m_userLayout->setContentsMargins(0,0,0,0);
     m_userLayout->setSpacing(5);
-    // 可以通过addwedgit添加空间
-    // m_userLayout->addWidget();
+    updateToolbarLayout();
+}
 
-    // 添加测试用户
-    //    UserShow* user1 = new UserShow;
-    //    user1->slot_setInfo(1, "路人甲");
-    //    UserShow* user2 = new UserShow;
-    //    user2->slot_setInfo(2, "路人已");
-    //    UserShow* user3 = new UserShow;
-    //    user3->slot_setInfo(3, "路人丙");
-    //    UserShow* user4 = new UserShow;
-    //    user4->slot_setInfo(4, "路人丁");
-    //    UserShow* user5 = new UserShow;
-    //    user5->slot_setInfo(5, "路人六");
+void RoomDialog::resizeEvent(QResizeEvent *event)
+{
+    CustomMoveDialog::resizeEvent(event);
+    updateToolbarLayout();
+}
 
-    //    slot_addUser(user1);
-    //    slot_addUser(user2);
-    //    slot_addUser(user3);
-    //    slot_addUser(user4);
-    //    slot_addUser(user5);
+void RoomDialog::updateToolbarLayout()
+{
+    if (!m_shareTools) return;
+    auto *row = ui->horizontalLayout_2;
+    const bool wrapped = ui->bottomLayout->count() > 1;
+    const auto margins = ui->bottomLayout->contentsMargins();
+    const int singleRowWidth = margins.left() + margins.right() + row->minimumSize().width()
+            + (wrapped ? m_shareTools->minimumSize().width() + row->spacing() : 0);
+    const bool wrap = width() < singleRowWidth;
+    if (wrap == wrapped) return;
+    if (wrap) {
+        row->removeItem(m_shareTools);
+        ui->bottomLayout->addLayout(m_shareTools);
+    } else {
+        ui->bottomLayout->removeItem(m_shareTools);
+        row->insertLayout(row->indexOf(m_systemAudioCombo) + 1, m_shareTools);
+    }
+    ui->wdg_bottom->setFixedHeight(wrap ? 106 : 66);
 }
 
 void RoomDialog::slot_setLatency(int latencyMs, const QString &source)
@@ -286,7 +334,7 @@ void RoomDialog::slot_setLatency(int latencyMs, const QString &source)
 
 void RoomDialog::slot_setDesktopSharePending(int frameRate, int bitRate)
 {
-    const int megaBits = qMax(1, bitRate / 1000000);
+    const QString megaBits = QString::number(bitRate / 1000000.0, 'g', 3);
     setDesktopShareStatusText(QString("共享 准备中 | 目标 %1 FPS | 目标 %2 Mbps")
                               .arg(frameRate).arg(megaBits),
                               "正在初始化桌面采集和 H.264 编码器");
@@ -303,7 +351,7 @@ void RoomDialog::slot_setDesktopShareStatus(int width, int height, int frameRate
     } else if (encoderName == "h264_mf") {
         encoder = "Media Foundation";
     }
-    const int megaBits = qMax(1, bitRate / 1000000);
+    const QString megaBits = QString::number(bitRate / 1000000.0, 'g', 3);
     setDesktopShareStatusText(QString("共享 %1x%2 | 目标 %3 FPS | 目标 %4 Mbps | %5")
                               .arg(width).arg(height).arg(frameRate).arg(megaBits)
                               .arg(encoder),
@@ -325,15 +373,15 @@ void RoomDialog::slot_setDesktopShareRuntimeStats(int width, int height,
         encoder = "OpenH264（软件）";
     }
 
-    const int megaBits = qMax(1, bitRate / 1000000);
+    const QString megaBits = QString::number(bitRate / 1000000.0, 'g', 3);
     setDesktopShareStatusText(
                 QString("共享 %1x%2 | 目标 %3 FPS / %4 Mbps | 实际 采集 %5 编码 %6 %10 %7 FPS | 丢帧 %8 | %9")
                 .arg(width).arg(height).arg(targetFrameRate).arg(megaBits)
                 .arg(capturedFrames).arg(encodedFrames).arg(sentFrames)
                 .arg(droppedFrames).arg(encoder).arg(liveKitQueued ? "入队" : "写入"),
                 liveKitQueued
-                    ? "入队表示 LiveKit 接受的帧数；网络实际发送帧数、码率和丢包另见诊断日志。入队成功不等于网络发送成功。"
-                    : "实际 FPS 每秒更新：采集为采集帧数；编码为 H.264 输出数；写入为本地视频连接接受的帧数，不代表远端已收到。");
+                    ? "入队表示 LiveKit 接受的帧数，实际发送帧率、码率和丢包见上方网络统计。"
+                    : "每秒更新采集和 H.264 编码帧数。写入表示本地视频连接接受的帧数。");
 }
 
 void RoomDialog::slot_clearDesktopShareStatus()
@@ -358,6 +406,11 @@ void RoomDialog::slot_addUser(QWidget *user)
 
 void RoomDialog::slot_removeUser(QWidget *user)
 {
+    const auto *tile = qobject_cast<UserShow *>(user);
+    if (tile && m_localUserId && tile->m_id != m_localUserId &&
+            tile->m_id == ui->wdg_bigShow->m_id) {
+        restoreAutomaticStage();
+    }
     user->hide();
     m_userLayout->removeWidget(user);
     delete user;
@@ -365,9 +418,11 @@ void RoomDialog::slot_removeUser(QWidget *user)
 
 void RoomDialog::slot_setRoomClear()
 {
+    clearNetworkStats();
     m_localUserId = 0;
     m_bigUserPinnedByUser = false;
     ui->wdg_bigShow->slot_clearVideo();
+    notifyRemoteVideoView();
     // 设置ui
     ui->cb_audio->setChecked(false);
     setSystemAudioControlsEnabled(false);
@@ -381,6 +436,7 @@ void RoomDialog::slot_setRoomClear()
     if (m_chatHistory) {
         m_chatHistory->clear();
     }
+    slot_clearChatInput();
     m_unreadChatCount = 0;
     updateChatButton();
     setChatPanelVisible(false);
@@ -532,28 +588,34 @@ void RoomDialog::emitDesktopShareSettings()
     }
 }
 
-QString RoomDialog::desktopShareScreenName() const
+QScreen *RoomDialog::desktopShareScreen() const
 {
-    return m_deskScreenCombo ? m_deskScreenCombo->currentData().toString() : QString();
+    return m_screens.value(m_deskScreenCombo->currentIndex()).data();
 }
 
 void RoomDialog::emitDesktopShareScreen()
 {
-    const QString screenName = desktopShareScreenName();
-    if (!screenName.isEmpty()) {
-        Q_EMIT SIG_desktopShareScreenChanged(screenName);
-    }
+    Q_EMIT SIG_desktopShareScreenChanged(desktopShareScreen());
 }
 
-void RoomDialog::refreshDesktopScreens()
+void RoomDialog::slot_desktopScreenLost()
 {
-    if (!m_deskScreenCombo) {
-        return;
-    }
+    m_deskScreenCombo->setCurrentIndex(-1);
+    if (!ui->cb_desk->isChecked()) return;
+    ui->cb_desk->setChecked(false);
+    setSystemAudioControlsEnabled(false);
+    Q_EMIT SIG_deskClose();
+    setDesktopShareStatusText(QStringLiteral("共享已停止 · 请重新选择显示器"),
+                              QStringLiteral("原显示器已断开，未切换其他屏幕"));
+    setTopStatusVisible(true);
+}
 
-    const QString previousScreen = desktopShareScreenName();
+void RoomDialog::refreshDesktopScreens(bool initial)
+{
+    QScreen *previous = initial ? QGuiApplication::primaryScreen() : desktopShareScreen();
     QSignalBlocker blocker(m_deskScreenCombo);
     m_deskScreenCombo->clear();
+    m_screens.clear();
 
     const QList<QScreen *> screens = QGuiApplication::screens();
     QScreen *primaryScreen = QGuiApplication::primaryScreen();
@@ -571,16 +633,11 @@ void RoomDialog::refreshDesktopScreens()
         if (screen == primaryScreen) {
             label += " 主屏";
         }
-        m_deskScreenCombo->addItem(label, connectorName);
+        m_screens.append(screen);
+        m_deskScreenCombo->addItem(QString::number(m_screens.size()) + " · " + label);
     }
 
-    int selectedIndex = m_deskScreenCombo->findData(previousScreen);
-    if (selectedIndex < 0 && primaryScreen) {
-        selectedIndex = m_deskScreenCombo->findData(primaryScreen->name());
-    }
-    if (selectedIndex >= 0) {
-        m_deskScreenCombo->setCurrentIndex(selectedIndex);
-    }
+    m_deskScreenCombo->setCurrentIndex(previous ? screens.indexOf(previous) : -1);
     m_deskScreenCombo->setEnabled(m_deskScreenCombo->count() > 0);
 }
 
@@ -596,6 +653,7 @@ void RoomDialog::setDesktopShareStatusText(const QString &text, const QString &t
 void RoomDialog::setTopStatusVisible(bool visible)
 {
     m_topStatusVisible = visible;
+    m_statusPanel->setVisible(visible);
     if (m_mediaStatus) {
         m_mediaStatus->setVisible(visible);
     }
@@ -619,17 +677,32 @@ UserShow *RoomDialog::userShowForId(int userId) const
     return nullptr;
 }
 
+void RoomDialog::notifyRemoteVideoView()
+{
+    const int stage = ui->wdg_bigShow->m_id;
+    const bool automatic = !m_localUserId || (!m_bigUserPinnedByUser && stage == m_localUserId);
+    Q_EMIT SIG_remoteVideoViewChanged(automatic ? 0 : stage, !ui->sa_userList->isHidden());
+}
+
+void RoomDialog::restoreAutomaticStage()
+{
+    m_bigUserPinnedByUser = false;
+    setBigUserFromUserShow(userShowForId(m_localUserId), {});
+}
+
 void RoomDialog::setBigUserFromUserShow(UserShow *user, const QImage &preview)
 {
     if (!user) {
         return;
     }
 
+    if (ui->wdg_bigShow->m_id != user->m_id) ui->wdg_bigShow->slot_clearVideo();
     ui->wdg_bigShow->slot_setInfo(user->m_id, user->m_name);
     const QImage avatar = user->m_avatarImg.isNull()
             ? user->m_defaultImg : user->m_avatarImg;
     ui->wdg_bigShow->slot_setAvatarImage(avatar);
     ui->wdg_bigShow->slot_setPreviewImage(preview.isNull() ? user->m_img : preview);
+    notifyRemoteVideoView();
 }
 
 void RoomDialog::slot_setBigImage(int userid, QImage &img)
@@ -649,14 +722,12 @@ void RoomDialog::slot_setBigImage(int userid, QImage &img)
 
 void RoomDialog::slot_setBigImageInfo(int userid, QString name)
 {
+    Q_UNUSED(name);
     UserShow *user = qobject_cast<UserShow *>(QObject::sender());
     if (!user || user->m_id != userid) {
         user = userShowForId(userid);
     }
-    if (!user) {
-        ui->wdg_bigShow->slot_setInfo(userid, name);
-        return;
-    }
+    if (!user) return;
 
     m_bigUserPinnedByUser = true;
     setBigUserFromUserShow(user, user->m_img);
@@ -669,6 +740,7 @@ void RoomDialog::slot_setBigUser(int userid, const QString &name, const QImage &
     ui->wdg_bigShow->slot_setInfo(userid, name);
     ui->wdg_bigShow->slot_setAvatarImage(avatar);
     ui->wdg_bigShow->slot_setPreviewImage(avatar);
+    notifyRemoteVideoView();
 }
 
 void RoomDialog::slot_setBigAvatar(int userid, const QImage &avatar)
@@ -682,6 +754,8 @@ void RoomDialog::slot_clearBigImage(int userid)
 {
     if (ui->wdg_bigShow->m_id == userid) {
         ui->wdg_bigShow->slot_clearVideo();
+        if (m_localUserId && userid != m_localUserId && !m_bigUserPinnedByUser)
+            restoreAutomaticStage();
     }
 }
 
@@ -728,6 +802,7 @@ void RoomDialog::on_pb_hide_clicked()
     }else{
         ui->sa_userList->hide();
     }
+    notifyRemoteVideoView();
 }
 
 #include <QMessageBox>
@@ -785,7 +860,11 @@ void RoomDialog::on_cb_capture_clicked()
 void RoomDialog::on_cb_desk_clicked()
 {
     if(ui->cb_desk->isChecked()){
-        //       ui->cb_desk->setChecked(false);
+        if (!desktopShareScreen()) {
+            ui->cb_desk->setChecked(false);
+            m_deskScreenCombo->showPopup();
+            return;
+        }
         ui->cb_capture->setChecked(false);
         setSystemAudioControlsEnabled(true);
 
@@ -852,4 +931,27 @@ void RoomDialog::slot_setRoomName(const QString &id)
     ui->lb_title->setTextInteractionFlags(Qt::TextSelectableByMouse);
     ui->lb_title->setText(QStringLiteral("房间[%1]").arg(id));
     ui->lb_title->setToolTip(id);
+}
+
+void RoomDialog::enableNetworkStats()
+{
+    m_networkStats->show();
+    m_shareMode->show();
+    clearNetworkStats();
+}
+
+void RoomDialog::clearNetworkStats()
+{
+    m_statsExpiry->stop();
+    m_networkStats->setText(QStringLiteral("等待媒体网络数据…"));
+}
+
+void RoomDialog::slot_setNetworkStats(double fps, double bitrate, double loss, double jitter, double rtt)
+{
+    auto metric = [](double value, int precision) {
+        return value >= 0 && qIsFinite(value) ? QString::number(value, 'f', precision) : QStringLiteral("--");
+    };
+    m_networkStats->setText(QStringLiteral("媒体 RTT %1 ms    接收抖动 %2 ms    视频上行丢包 %3%    视频发送 %4 FPS · %5 Mbps")
+        .arg(metric(rtt, 0), metric(jitter, 1), metric(loss, 1), metric(fps, 1), metric(bitrate / 1e6, 2)));
+    m_statsExpiry->start(5000);
 }
