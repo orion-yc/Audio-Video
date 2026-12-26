@@ -13,3 +13,13 @@ isEmpty(LIVEKIT_SDK_ROOT): error("Pass LIVEKIT_SDK_ROOT for the pinned SDK 1.13.
 INCLUDEPATH += $$LIVEKIT_SDK_ROOT/include
 win32:LIBS += $$LIVEKIT_SDK_ROOT/lib/livekit.lib
 unix:LIBS += -L$$LIVEKIT_SDK_ROOT/lib -llivekit
+
+# The integration target compiles diagnostics.cpp, which enumerates GPUs
+# on Windows and checks FFmpeg encoder availability on all platforms.
+HEADERS += ../include/VideoApi/remote_video_frames.h
+win32 {
+    FFMPEG_ROOT = $$PWD/../third_party/ffmpeg-master-latest-win64-lgpl-shared
+    INCLUDEPATH += $$FFMPEG_ROOT/include
+    LIBS += $$FFMPEG_ROOT/lib/avcodec.lib dxgi.lib
+}
+unix:LIBS += -lavcodec

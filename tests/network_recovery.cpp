@@ -25,6 +25,11 @@
 #include <QSettings>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QCheckBox>
+#include <QMenu>
+#include <QTemporaryDir>
+#include <QComboBox>
+#include <cstring>
 #include <QFile>
 #include <QFontDatabase>
 #include <QEventLoop>
@@ -34,11 +39,28 @@
 #include "ckernal.h"
 #include "gateway_client.h"
 #include "rtc_session.h"
+#include "release_update_checks.h"
+#include "remote_video_checks.h"
 #include "track_publication_state.h"
 
-int main(int argc, char** argv)
+struct NetworkRecoveryTest {
+    static int run(int argc, char **argv);
+};
+
+int main(int argc, char **argv)
+{
+    return NetworkRecoveryTest::run(argc, argv);
+}
+
+int NetworkRecoveryTest::run(int argc, char **argv)
 {
     QApplication app(argc, argv);
+    // Keep updater preferences in the test process and avoid external HTTP.
+    QTemporaryDir settings;
+    if (!settings.isValid()) return 2;
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    QSettings(QSettings::IniFormat, QSettings::UserScope, "Audio-Video", "Updates")
+            .setValue("automatic", false);
     QFontDatabase::addApplicationFont("C:/Windows/Fonts/msyh.ttc");
     applyAppStyle(app);
     app.setQuitOnLastWindowClosed(false);
@@ -59,6 +81,104 @@ int main(int argc, char** argv)
         report.flush();
         if (!ok) std::_Exit(1);
     };
+
+    checkReleaseUpdates(check);
+    checkRemoteVideo(check);
+
+    DesktopRateControl rate;
+    constexpr int ceiling = 8000000;
+    for (int ms = 0; ms <= 6000; ms += 1000) rate.observe(2000000, ceiling, ms);
+    check(rate.bitrate(ceiling) == ceiling, "quality mode keeps desktop bitrate stable");
+    rate.setMode(DesktopRateControl::Smooth);
+    rate.observe(2000000, ceiling, 0);
+    check(rate.observe(2000000, ceiling, 1000) && rate.bitrate(ceiling) == 2000000,
+          "smooth mode adapts to sustained low bandwidth");
+    rate.setMode(DesktopRateControl::Adaptive);
+    rate.observe(2000000, ceiling, 0);
+    rate.observe(ceiling, ceiling, 1000);
+    check(rate.bitrate(ceiling) == ceiling, "transient congestion leaves the encoder alone");
+    for (int ms = 2000; ms <= 6000; ms += 1000) rate.observe(2000000, ceiling, ms);
+    check(rate.bitrate(ceiling) == 4000000, "adaptive mode reduces in steps after sustained congestion");
+    for (int ms = 7000; ms <= 22000; ms += 1000) rate.observe(ceiling, ceiling, ms);
+    check(rate.bitrate(ceiling) == ceiling, "desktop bitrate gradually recovers to the original target");
+
+    RoomAudioMixer mixer;
+    mixer.add(1);
+    mixer.add(2);
+    auto samples = [](int count, qint16 sample) {
+        QByteArray data(count * 2, 0);
+        for (int i = 0; i < count; ++i) std::memcpy(data.data() + i * 2, &sample, 2);
+        return data;
+    };
+    qint16 out[4]{};
+    mixer.enqueue(2, samples(1, 3000));
+    mixer.enqueue(1, samples(1, -1000));
+    mixer.enqueue(1, samples(RoomAudioMixer::MaxBytes / 2, 2000));
+    mixer.mix(out, 2);
+    check(out[0] == 5000 && out[1] == 2000, "one talker's burst only drops their oldest samples");
+    mixer.setVolume(1, 50);
+    mixer.enqueue(2, samples(1, 32767));
+    mixer.mix(out, 2);
+    check(out[0] == 32767 && out[1] == 1000, "per-user gain and saturation prevent wraparound");
+    mixer.setVolume(1, 0);
+    mixer.enqueue(1, samples(3, 2000));
+    mixer.setVolume(1, 100);
+    mixer.remove(2);
+    mixer.enqueue(2, samples(3, 500));
+    mixer.mix(out, 3);
+    check(!out[0] && !out[1] && !out[2], "mute and participant removal discard pending audio");
+    mixer.enqueue(1, samples(4, -32768));
+    mixer.clear();
+    mixer.mix(out, 2);
+    check(!out[0] && !out[1] && mixer.volume(1) == 0, "room exit clears voice queues and gains");
+    {
+        RoomAudioMixer echo;
+        echo.add(1);
+        echo.add(2);
+        echo.setVolume(1, 50);
+        constexpr int frame = 2 * RoomAudioMixer::SamplesPerBlock;
+        const QByteArray silence = samples(frame, 0);
+        qint16 rendered[3 * frame]{};
+        echo.enqueue(1, samples(2, 4000));
+        echo.enqueue(2, samples(1, 32000));
+        echo.mix(rendered, 2);
+        check(echo.takePlaybackReference() == samples(frame - 2, 0) + samples(1, 32767) + samples(1, 2000),
+              "echo reference is the clipped post-volume speaker mix with silence padding");
+        check(echo.takePlaybackReference() == silence, "speaker samples are never reused for another microphone frame");
+        echo.setVolume(1, 100);
+        echo.enqueue(1, samples(frame, 100) + samples(frame, 200) + samples(frame, 300));
+        echo.mix(rendered, 3 * frame);
+        check(echo.takePlaybackReference() == samples(frame, 200) &&
+              echo.takePlaybackReference() == samples(frame, 300),
+              "speaker bursts retain only the latest device buffer and preserve 20 ms frame order");
+        echo.enqueue(1, samples(frame, 500));
+        echo.mix(rendered, frame);
+        echo.clearPlaybackReference();
+        check(echo.takePlaybackReference() == silence, "output device reset flushes the echo reference");
+        echo.enqueue(1, samples(frame, 600));
+        echo.mix(rendered, frame);
+        echo.clear();
+        check(echo.takePlaybackReference() == silence, "echo reference cannot carry over to another room");
+    }
+    {
+        Audio_Read capture;
+        capture.setPcmMode(true);
+        capture.setSystemAudioEnabled(true);
+        QByteArray microphone, desktop;
+        int emitted = 0;
+        QObject::connect(&capture, &Audio_Read::SIG_pcmFrame, &capture,
+                         [&](const QByteArray &mic, const QByteArray &system) {
+            microphone = mic;
+            desktop = system;
+            ++emitted;
+        });
+        const QByteArray music = samples(480, -17000) + samples(480, 18000);
+        capture.slot_systemAudioFrame(music.left(960));
+        check(emitted == 0, "desktop capture waits for a complete 20 ms frame");
+        capture.slot_systemAudioFrame(music.mid(960));
+        check(emitted == 1 && microphone.isEmpty() && desktop == music,
+              "system-only audio stays separate from microphone processing");
+    }
 
     TrackPublicationState publication;
     check(publication.beginAttempt(100) && !publication.ready() && !publication.beginAttempt(101),
@@ -159,7 +279,41 @@ int main(int argc, char** argv)
     kernel->allowLegacyAvRegistration(1);
     check(kernel->m_roomid == 123456 && kernel->m_avChannelRegistered[1],
           "room rejoin supports legacy servers without media acknowledgement");
+    int mediaHeader[7] = {DEF_PACK_VIDEO_FRAME, 21, 987654};
+    QByteArray packet(1, 0);
+    packet.append(reinterpret_cast<const char *>(mediaHeader), sizeof(mediaHeader));
+    kernel->slot_dealVideoFrame(0, packet.data() + 1, sizeof(mediaHeader));
+    kernel->slot_dealAudioFrame(0, packet.data() + 1, sizeof(mediaHeader) - 1);
+    check(!kernel->m_mapIDToUserShow.count(21), "stale or short media frames do not create participants");
+    mediaHeader[2] = kernel->m_roomid;
+    std::memcpy(packet.data() + 1, mediaHeader, sizeof(mediaHeader));
+    kernel->slot_dealVideoFrame(0, packet.data() + 1, sizeof(mediaHeader));
+    check(kernel->m_mapIDToUserShow.count(21), "unaligned media header resolves the current room participant");
+    QPointer<Audio_Write> remoteAudio = kernel->m_mapIDToAudioWrite.at(21);
+    STRU_LEAVEROOM_RQ leave;
+    leave.m_nUserId = 21;
+    leave.m_RoomId = 987654;
+    kernel->slot_dealLeaveRoomRq(0, reinterpret_cast<char*>(&leave), sizeof(leave));
+    check(remoteAudio && kernel->m_mapIDToUserShow.count(21), "late departure from an older room is ignored");
+    leave.m_RoomId = kernel->m_roomid;
+    kernel->slot_dealLeaveRoomRq(0, reinterpret_cast<char*>(&leave), sizeof(leave));
+    check(!remoteAudio && !kernel->m_mapIDToUserShow.count(21) && !kernel->m_mapIDToAudioWrite.count(21),
+          "leaving releases both participant widget and legacy player");
     kernel->m_roomDialog->grab().save(QApplication::applicationDirPath() + "/room-status.png");
+    auto *desktopButton = kernel->m_roomDialog->findChild<QCheckBox *>("cb_desk");
+    auto *cameraButton = kernel->m_roomDialog->findChild<QCheckBox *>("cb_capture");
+    auto *screenPicker = kernel->m_roomDialog->findChild<QComboBox *>("desktopScreen");
+    kernel->m_roomDialog->resize(960, 640);
+    kernel->m_roomDialog->grab();
+    check(desktopButton && cameraButton && screenPicker && desktopButton->width() > 0
+          && desktopButton->y() > cameraButton->y() && screenPicker->x() > desktopButton->x(),
+          "narrow meeting windows move desktop tools to a second row");
+    kernel->m_roomDialog->resize(1600, 800);
+    kernel->m_roomDialog->grab();
+    check(desktopButton->x() > cameraButton->x() && qAbs(desktopButton->y() - cameraButton->y()) < 12,
+          "wide meeting windows restore the single toolbar");
+    kernel->m_roomDialog->slot_setDesktopSharePending(30, 1500000);
+    check(shareStatus->text().contains("1.5 Mbps"), "share status preserves fractional bitrate targets");
     kernel->slot_quitRoom();
 
     kernel->m_loginDeadline->setInterval(200);
@@ -188,7 +342,64 @@ int main(int argc, char** argv)
     kernel->m_useWebRtc = true;
     kernel->setupWebRtc();
     kernel->m_gateway->setBaseUrl(QUrl(QString("http://127.0.0.1:%1").arg(server.serverPort())));
+    RtcSession::Config invalid;
+    invalid.gatewayUrl = QUrl("wss://bad.example:0");
+    invalid.liveKitToken = "unused";
+    check(!kernel->m_rtc->start(invalid), "unusable media port fails before connecting");
+    invalid.gatewayUrl = QUrl("wss://example.invalid");
+    invalid.liveKitToken = "  ";
+    check(!kernel->m_rtc->start(invalid), "empty media token fails before connecting");
+    kernel->m_liveKitUrl = "https://invalid.example";
+    kernel->beginRoomRequest(CKernal::RoomRequest::Join);
+    auto *updateButton = kernel->m_demoDialog->findChild<QAbstractButton*>("pb_update");
+    check(updateButton && !updateButton->isEnabled(), "room requests suspend update downloads");
+    kernel->m_gateway->roomJoined("room-test", "test-token");
+    check(updateButton->isEnabled(), "failed joins restore the update button");
+    auto *joinButton = kernel->m_demoDialog->findChild<QAbstractButton*>("pb_join");
+    check(!kernel->m_roomid && kernel->m_webRoomName.isEmpty() && kernel->m_roomDialog->isHidden()
+          && kernel->m_roomRequest == CKernal::RoomRequest::None
+          && joinButton && joinButton->isEnabled(),
+          "invalid media endpoint leaves lobby ready for another join");
+
+    kernel->m_webRegistration = CKernal::WebRegistration{"phone", "secret", "A", 3, "avatar", true};
+    kernel->m_gateway->failed("login", "test login failure");
+    check(!kernel->m_webRegistration && !kernel->m_webAvatarChanged && kernel->m_webAvatar.isEmpty(),
+          "failed automatic login cannot apply registration profile to a later account");
+
     kernel->m_roomid = 1;
+    kernel->m_rtc->SIG_participantJoined("user-22", "Remote");
+    kernel->m_rtc->SIG_participantJoined("user-23", "Other");
+    auto &playback = kernel->m_roomAudio->mixer;
+    check(playback.volume(22) == 100 && playback.volume(23) == 100 && kernel->m_mapIDToAudioWrite.empty(),
+          "WebRTC participants use the shared playback device");
+    auto *tile = kernel->m_mapIDToUserShow.at(22);
+    tile->customContextMenuRequested(QPoint(5, 5));
+    auto *menu = tile->findChild<QMenu *>();
+    check(menu && menu->actions().size() == 4, "remote member offers four playback levels");
+    menu->actions().at(1)->trigger();
+    menu->close();
+    kernel->m_rtc->SIG_remoteAudio("user-22", samples(2, 2000));
+    kernel->m_rtc->SIG_remoteAudio("user-23", samples(1, 500));
+    playback.mix(out, 2);
+    check(playback.volume(22) == 50 && playback.volume(23) == 100
+          && out[0] == 1500 && out[1] == 1000, "volume menu changes only the selected talker");
+    kernel->m_rtc->SIG_participantLeft("user-22");
+    kernel->m_rtc->SIG_remoteAudio("user-22", samples(1, 2500));
+    playback.mix(out, 1);
+    check(!out[0] && !playback.volume(22) && !kernel->m_mapIDToUserShow.count(22),
+          "late PCM cannot restore a departed participant");
+    kernel->m_rtc->SIG_participantLeft("user-23");
+    auto *share = kernel->m_roomDialog->findChild<QCheckBox*>("cb_desk");
+    check(share, "desktop sharing control is present");
+    share->setChecked(true);
+    kernel->m_activeVideoSource = CKernal::VideoSource::Desktop;
+    kernel->m_pendingDesktopFrame = QImage(4, 4, QImage::Format_RGB32);
+    kernel->m_deskRead->setCaptureScreen(nullptr);
+    kernel->m_deskRead->start();
+    check(!share->isChecked() && !kernel->m_roomDialog->desktopShareScreen()
+          && kernel->m_pendingDesktopFrame.isNull() && kernel->m_activeVideoSource == CKernal::VideoSource::None,
+          "unavailable display stops sharing and discards pending frames without using primary");
+
     kernel->m_rtc->SIG_latencyMeasured(37);
     kernel->updateLatencyDisplay(1600);
     check(latency->text().contains("37 ms") && latency->text().contains(QString::fromUtf8("媒体")),
@@ -198,13 +409,36 @@ int main(int argc, char** argv)
           "gateway latency is labelled and high values are preserved");
     kernel->m_rtc->SIG_latencyMeasured(1250);
     check(latency->text().contains("1250 ms"), "high media RTT is preserved without clamping");
+    auto *metrics = kernel->m_roomDialog->findChild<QLabel*>("networkStats");
+    kernel->m_rtc->SIG_statsUpdated(23.8, 1550000, 3.4, 10.7, 72);
+    check(metrics && metrics->text().contains("1.55 Mbps") && metrics->text().contains("23.8 FPS")
+          && metrics->text().contains("3.4%") && metrics->text().contains("10.7 ms"),
+          "network panel reports measured video throughput, frame rate, loss and jitter");
+    auto *expiry = kernel->m_roomDialog->findChild<QTimer *>("networkStatsExpiry");
+    check(expiry && expiry->isActive() && expiry->interval() == 5000
+          && QMetaObject::invokeMethod(expiry, "timeout") && !metrics->text().contains("Mbps"),
+          "network measurements expire if the SDK stops reporting");
+    kernel->m_rtc->SIG_statsUpdated(23.8, 1550000, 3.4, 10.7, 72);
     kernel->m_rtc->SIG_stateChanged(RtcSession::State::Reconnecting, "reconnecting");
+    check(!metrics->text().contains("Mbps"), "network panel clears stale measurements during reconnect");
     check(latency->text().contains("--"), "reconnect clears stale media RTT");
     kernel->m_mediaLatencyClock.invalidate();
     kernel->slot_measureLatency();
     check(latency->text().contains("--"), "missing media samples do not retain old latency");
     kernel->m_desktopStatsTimer->stop();
     kernel->m_activeVideoSource = CKernal::VideoSource::Desktop;
+    kernel->resetDesktopShareStats();
+    auto *mode = kernel->m_roomDialog->findChild<QComboBox *>("shareMode");
+    check(mode && mode->currentIndex() == DesktopRateControl::Quality, "sharing starts in quality mode");
+    mode->setCurrentIndex(DesktopRateControl::Smooth);
+    kernel->m_desktopRate.observe(100000, ceiling, 0);
+    kernel->m_desktopRate.observe(100000, ceiling, 1000);
+    check(kernel->m_desktopRate.bitrate(ceiling) == 1500000, "smooth mode respects the bitrate floor");
+    mode->setCurrentIndex(DesktopRateControl::Quality);
+    check(kernel->m_desktopRate.bitrate(ceiling) == ceiling, "quality selection clears prior congestion limits");
+    kernel->slot_sendH264Frame({}, 0, 1280, 720, kernel->m_videoStreamGeneration, "libopenh264");
+    kernel->slot_updateDesktopShareStats();
+    check(shareStatus->text().contains("1280x720"), "runtime panel preserves the actual encoded dimensions");
     kernel->resetDesktopShareStats();
     int keyframeRequests = 0;
     QObject::connect(kernel, &CKernal::SIG_requestVideoKeyframe, &app, [&] { ++keyframeRequests; });
@@ -228,11 +462,30 @@ int main(int argc, char** argv)
     kernel->m_activeVideoSource = CKernal::VideoSource::None;
 
     kernel->m_roomid = 0;
+    kernel->m_webRegistration = CKernal::WebRegistration{"phone", "secret", "A", 3, "avatar", true};
     kernel->webLogin("12345678901", "test-password");
+    check(!kernel->m_webRegistration, "manual login discards another registration draft");
     QEventLoop webTimeout;
     QTimer::singleShot(500, &webTimeout, &QEventLoop::quit);
     webTimeout.exec();
     check(!kernel->m_loginPending && button->isEnabled(), "HTTP login total deadline restores login button");
-    kernel->slot_destroy();
+    kernel->m_webRegistration = CKernal::WebRegistration{"phone", "secret", "A", 3, "avatar", true};
+    kernel->m_gateway->registered();
+    check(kernel->m_loginPending && kernel->m_webRegistration
+          && kernel->m_webRegistration->password.isEmpty(), "automatic login releases the registration password");
+    QTimer::singleShot(500, &webTimeout, &QEventLoop::quit);
+    webTimeout.exec();
+    check(!kernel->m_loginPending && !kernel->m_webRegistration && button->isEnabled(),
+          "automatic login deadline clears the registration draft");
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, kernel, &CKernal::slot_destroy);
+    kernel->m_loginDialog->hide();
+    kernel->m_demoDialog->show();
+    QTimer::singleShot(0, kernel->m_demoDialog, &demoDialog::SIG_close);
+    QTimer::singleShot(2000, &app, [&app] { app.exit(2); });
+    const int exitCode = app.exec();
+    check(exitCode == 0, "confirmed lobby exit closes the event loop without another confirmation");
+    check(kernel->m_shuttingDown && !kernel->m_rtc && !kernel->m_roomAudio
+          && !kernel->m_gateway && !kernel->m_videoEncodeThread && !kernel->m_sendVideoThread,
+          "lobby close releases room, playback, gateway and video workers before exit");
     return 0;
 }

@@ -19,7 +19,8 @@ public:
 signals:
     //定时采集的数据, 以信号形式发送
     void SIG_audioFrame( QByteArray &ba);
-    void SIG_pcmFrame(QByteArray pcm);
+    // Preserve both sources until the microphone has been voice-processed.
+    void SIG_pcmFrame(QByteArray microphone, QByteArray systemAudio);
 public slots:
 //开始采集
     void start();

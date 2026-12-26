@@ -1,4 +1,6 @@
-HEADERS += \
+!use_client_core:HEADERS += \
+    $$PWD/../include/VideoApi/remote_video_frames.h \
+    $$PWD/../include/VideoApi/desktop_rate_control.h \
     $$PWD/../include/VideoApi/desk_read.h \
     $$PWD/../include/VideoApi/dxgi_desktop_capture.h \
     $$PWD/../include/VideoApi/h264codec.h \
@@ -10,7 +12,7 @@ HEADERS += \
     $$PWD/../include/VideoApi/video_encode_thread.h \
     $$PWD/../include/VideoApi/video_read.h
 
-SOURCES += \
+!use_client_core:SOURCES += \
     $$PWD/../src/VideoApi/desk_read.cpp \
     $$PWD/../src/VideoApi/dxgi_desktop_capture.cpp \
     $$PWD/../src/VideoApi/h264codec.cpp \

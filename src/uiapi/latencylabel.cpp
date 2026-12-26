@@ -27,7 +27,7 @@ void LatencyLabel::setLatency(int latencyMs, const QString &source)
         ? QStringLiteral("网关 HTTP 请求总耗时，包含连接、TLS 和服务响应，不代表音视频 RTT。")
         : source == "media" ? QStringLiteral("LiveKit 音视频连接的往返时间 RTT，取发布与接收连接较高值。")
         : QStringLiteral("每 5 秒测量到会议服务器的 TCP 连接耗时。"))
-        + QStringLiteral(" 点击显示或隐藏共享状态；失败或无样本时不显示旧数值。"));
+        + QStringLiteral(" 会议中点击可查看网络质量和共享状态；失败或无样本时不显示旧数值。"));
     QString foreground;
     QString background;
     QString border;

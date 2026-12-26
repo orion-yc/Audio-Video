@@ -1,5 +1,4 @@
 #include "workthread.h"
-#include "QDebug"
 WorkThread::WorkThread(QObject *parent) : QObject(parent)
 {
     m_thread = new QThread;
@@ -9,17 +8,16 @@ WorkThread::WorkThread(QObject *parent) : QObject(parent)
     m_thread->start();
 }
 
+void WorkThread::stopAndWait()
+{
+    // The GUI owns the worker. Finish any active encode or socket write
+    // before its resources are released.
+    m_thread->quit();
+    m_thread->wait();
+}
+
 WorkThread::~WorkThread()
 {
-    if(m_thread)
-    {
-        m_thread->quit();
-        m_thread->wait(100);
-        if(m_thread->isRunning())
-        {
-            m_thread->terminate();
-        }
-        delete m_thread; m_thread = nullptr;
-    }
-    qDebug() << "WorkThread::~WorkThread()";
+    stopAndWait();
+    delete m_thread;
 }

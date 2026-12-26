@@ -213,7 +213,7 @@ void applyAppStyle(QApplication &application)
 
         QToolButton#pb_join,
         QToolButton#pb_create,
-        QToolButton#pb_history {
+        QToolButton#pb_update {
             background: #1A1D22;
             border: 1px solid #333840;
             border-radius: 6px;
@@ -222,15 +222,17 @@ void applyAppStyle(QApplication &application)
             padding: 10px;
         }
 
+        QToolButton#pb_update:hover,
         QToolButton#pb_join:hover,
         QToolButton#pb_create:hover {
             background: #2A171A;
             border-color: #E5484D;
         }
 
+        QToolButton#pb_update:pressed,
         QToolButton#pb_join:pressed,
         QToolButton#pb_create:pressed { background: #47171B; }
-        QToolButton#pb_history:disabled { color: #666D77; border-color: #292D33; }
+        QToolButton#pb_update:disabled { color: #666D77; border-color: #292D33; }
 
         QDialog#RoomDialog,
         QWidget#wdg_mid {

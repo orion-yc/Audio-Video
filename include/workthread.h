@@ -9,8 +9,8 @@ class WorkThread : public QObject
     Q_OBJECT
 public:
     explicit WorkThread(QObject *parent = nullptr);
-    ~WorkThread();
-signals:
+    ~WorkThread() override;
+    void stopAndWait();
 
 private:
     QThread* m_thread;

@@ -2,7 +2,8 @@ param(
     [string]$Version,
     [string]$QtRoot = 'E:\App\Qt\6.11.1\msvc2022_64',
     [string]$VsDevCmd = 'C:\Program Files\Microsoft Visual Studio\18\Community\Common7\Tools\VsDevCmd.bat',
-    [string]$FFmpegRoot = ''
+    [string]$FFmpegRoot = '',
+    [switch]$UseClientCore
 )
 
 $ErrorActionPreference = 'Stop'
@@ -77,7 +78,7 @@ if ($running) {
 }
 
 & (Join-Path $PSScriptRoot 'build-qmake-msvc.ps1') -ProjectFile (Join-Path $projectRoot 'Meeting02.pro') `
-    -BuildDir $buildDir -QtRoot $QtRoot -VsDevCmd $VsDevCmd -Version $Version
+    -UseClientCore:$UseClientCore -BuildDir $buildDir -QtRoot $QtRoot -VsDevCmd $VsDevCmd -Version $Version
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 
 Assert-WithinProject $stageDir

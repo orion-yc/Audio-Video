@@ -8,6 +8,8 @@
 #include "customwidget.h"
 #include "latencylabel.h"
 
+class ReleaseUpdater;
+
 QT_BEGIN_NAMESPACE
 namespace Ui { class demoDialog; }
 QT_END_NAMESPACE
@@ -45,7 +47,9 @@ public slots:
     void slot_setAvatarImage(const QImage &avatar);
     void slot_setLatency(int latencyMs, const QString &source = {});
 private:
+    void showEvent(QShowEvent *event) override;
     Ui::demoDialog *ui;
+    ReleaseUpdater *m_updates;
     LatencyLabel *m_latencyLabel;
     int m_iconid;
     QString m_name;

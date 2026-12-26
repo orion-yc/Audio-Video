@@ -171,7 +171,6 @@ void Audio_Read::drainMixedFrames()
             m_mixWaitTimer.invalidate();
         }
 
-        QByteArray mixed(frameBytes, 0);
         const QByteArray micFrame = hasMic ? m_micPcmPending.left(frameBytes) : QByteArray();
         const QByteArray systemFrame = hasSystem ? m_systemPcmPending.left(frameBytes)
                                                   : QByteArray();
@@ -181,7 +180,12 @@ void Audio_Read::drainMixedFrames()
         if (hasSystem) {
             m_systemPcmPending.remove(0, frameBytes);
         }
+        if (m_pcmMode) {
+            Q_EMIT SIG_pcmFrame(micFrame, systemFrame);
+            continue;
+        }
 
+        QByteArray mixed(frameBytes, 0);
         const int sampleCount = static_cast<int>(frameBytes / sizeof(std::int16_t));
         const bool attenuate = hasMic && hasSystem;
         for (int index = 0; index < sampleCount; ++index) {
@@ -205,15 +209,11 @@ void Audio_Read::drainMixedFrames()
             std::memcpy(mixed.data() + index * sizeof(output), &output, sizeof(output));
         }
         encodeAndEmit(mixed);
-        if (!micEnabled || !systemEnabled || (hasMic && hasSystem)) {
-            m_mixWaitTimer.invalidate();
-        }
     }
 }
 
 void Audio_Read::encodeAndEmit(const QByteArray &pcm)
 {
-    if (m_pcmMode) { Q_EMIT SIG_pcmFrame(pcm); return; }
     if (pcm.size() < kPcmFrameBytes) {
         return;
     }

@@ -1,5 +1,3 @@
-// #include "demodialog.h"
-
 #include <QApplication>
 #include <QIcon>
 #include "ckernal.h"
@@ -22,8 +20,6 @@ int main(int argc, char *argv[])
     a.setWindowIcon(QIcon(QStringLiteral(":/images/app-icon.png")));
     applyAppStyle(a);
     DiagnosticLogger::instance().initialize();
-//    demoDialog w;
-//    w.show();
-    CKernal::getInstance();
+    QObject::connect(&a, &QCoreApplication::aboutToQuit, CKernal::getInstance(), &CKernal::slot_destroy);
     return a.exec();
 }

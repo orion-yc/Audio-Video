@@ -11,6 +11,14 @@ For the portable edition, extract the complete ZIP into a new folder, then
 run Audio-Video.exe. Copy your previous config.ini if you customized it.
 Keep the DLLs, plugins, cascade files and license files with the application.
 
+Updates
+-------
+The lobby checks this project's stable GitHub Releases once a day by default.
+Clear the daily check box to use manual checks only. Downloading requires a
+click. The client checks file size and SHA-256 before offering to launch an
+installer or opening the download folder for a portable ZIP. Joining a room
+cancels an active download.
+
 Connection
 ----------
 The client reads config.ini next to Audio-Video.exe. The defaults are:
@@ -26,6 +34,14 @@ settings. Headphones help avoid echo when sharing system audio.
 
 For a legacy TCP server, set transport=tcp and supply host and port in [Net].
 The default WebRTC mode uses HTTPS, WSS and LiveKit.
+
+Meeting controls
+----------------
+In WebRTC rooms, right-click a participant to adjust local playback volume.
+Click the latency badge for send rate, packet loss, jitter and sharing modes.
+Quality is the default. Smooth and Adaptive lower bitrate when congestion
+persists. Disconnecting the selected display stops sharing and system audio.
+Select a display and start sharing again to resume.
 
 Video and support
 -----------------

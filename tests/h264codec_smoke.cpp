@@ -107,6 +107,39 @@ double psnr(const QImage &reference, const QImage &decoded)
                                 static_cast<double>(meanSquaredError));
 }
 
+// Keep one decoder alive across rate changes, as a remote subscriber does.
+// Large flat patches avoid the precision limits of subsampled chroma at edges.
+bool checkBitrateChanges()
+{
+    H264Encoder encoder;
+    H264Decoder decoder;
+    const QColor colors[] = {QColor(210, 35, 40), QColor(30, 190, 70), QColor(45, 65, 205)};
+    int phase = 0;
+    for (int rate : {8000000, 1500000, 8000000}) {
+        QImage source(640, 360, QImage::Format_ARGB32);
+        const auto color = colors[phase++];
+        source.fill(color);
+        bool received = false;
+        for (int i = 0; i < 20 && !received; ++i) {
+            QByteArray bytes;
+            bool key = false;
+            QSize size;
+            if (!encoder.encode(source, 30, rate, true, &bytes, &key, &size)) continue;
+            QImage result;
+            if (!decoder.decode(bytes, &result) || result.size() != source.size()) continue;
+            const auto pixel = result.pixelColor(320, 180);
+            received = qAbs(pixel.red() - color.red()) <= 30
+                    && qAbs(pixel.green() - color.green()) <= 30
+                    && qAbs(pixel.blue() - color.blue()) <= 30;
+        }
+        if (!received) {
+            qCritical() << "Failed to recover correct frame at bitrate" << rate;
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -140,6 +173,16 @@ int main(int argc, char *argv[])
                                    cameraDecoded.copy(detailRegion));
     const double desktopPsnr = psnr(source.copy(detailRegion),
                                     desktopDecoded.copy(detailRegion));
+    // The one-pixel RGB stripes above stress 4:2:0 and are informational.
+    // The high-contrast text region should remain recognizable on all backends.
+    const QRect textRegion(80, 65, 600, 990);
+    const double textPsnr = psnr(source.copy(textRegion), desktopDecoded.copy(textRegion));
+    std::printf("desktop_text_quality %.2f dB\n", textPsnr);
+    if (textPsnr < 18.0) {
+        qCritical() << "Desktop text region is corrupted";
+        return 4;
+    }
+    if (!checkBitrateChanges()) return 5;
     std::printf("detail_quality camera=%s %.2f dB desktop=%s %.2f dB\n",
                 cameraBackend.toLocal8Bit().constData(), cameraPsnr,
                 desktopBackend.toLocal8Bit().constData(), desktopPsnr);

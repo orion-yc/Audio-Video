@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)][string]$BuildDir,
     [Parameter(Mandatory)][string]$QtRoot,
     [Parameter(Mandatory)][string]$VsDevCmd,
-    [string]$Version
+    [string]$Version,
+    [switch]$UseClientCore
 )
 
 $ErrorActionPreference = 'Stop'
@@ -15,6 +16,7 @@ foreach ($path in @($qmake, $VsDevCmd, $ProjectFile)) {
 }
 
 $options = '"CONFIG+=release"'
+if ($UseClientCore) { $options += ' "CONFIG+=use_client_core"' }
 if ($Version) {
     $Version = & (Join-Path $PSScriptRoot 'get-version.ps1') -Version $Version
     $options += ' "APP_VERSION={0}"' -f $Version

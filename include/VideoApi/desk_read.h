@@ -5,6 +5,7 @@
 #include <QThread>
 #include <QTimer>
 #include <QScreen>
+#include <QPointer>
 #include <QImage>
 #include <memory>
 #include "video_common.h"
@@ -17,19 +18,21 @@ public:
     explicit Desk_Read(QObject *parent = nullptr);
     ~Desk_Read();
 signals:
+    void SIG_screenUnavailable();
     void SIG_screenFrame(QImage img);  // 因为避免影响主线程，采用多线程，参数不能是引用
 
 public slots:
     void start();
     void pause();
     void setCaptureSettings(int maxWidth, int maxHeight, int frameRate);
-    void setCaptureScreenName(const QString &screenName);
+    void setCaptureScreen(QScreen *screen);
     void slot_scheduleFrame();
 private:
     struct FrameRequest {
         quint64 generation;
         QString screen;
         QRect geometry;
+        qreal devicePixelRatio;
         QPoint cursor;
         QSize limit;
     };
@@ -46,7 +49,7 @@ private:
     quint64 m_generation = 0;
     QSize m_limit { DESKTOP_IMAGE_WIDTH, DESKTOP_IMAGE_HEIGHT };
     int m_frameRate = DESKTOP_FRAME_RATE;
-    QString m_captureScreenName;
+    QPointer<QScreen> m_screen;
     QString m_lastCaptureBackend;
     std::unique_ptr<DxgiDesktopCapture> m_dxgiCapture;
 };

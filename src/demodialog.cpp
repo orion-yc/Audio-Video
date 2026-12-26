@@ -1,5 +1,7 @@
 #include "demodialog.h"
 #include "ui_demodialog.h"
+#include "release_updater.h"
+#include <QStyle>
 
 #include <QIcon>
 #include <QPixmap>
@@ -24,15 +26,16 @@ demoDialog::demoDialog(QWidget *parent)
     ui->horizontalLayout_3->setContentsMargins(22, 18, 22, 18);
     ui->horizontalLayout_3->setSpacing(12);
 
-    const QSize actionSize(150, 112);
-    ui->pb_join->setFixedSize(actionSize);
-    ui->pb_create->setFixedSize(actionSize);
-    ui->pb_history->setFixedSize(actionSize);
-    ui->pb_join->setIconSize(QSize(30, 30));
-    ui->pb_create->setIconSize(QSize(30, 30));
-    ui->pb_history->setIconSize(QSize(30, 30));
-    ui->pb_history->setEnabled(false);
-    ui->pb_history->setToolTip("房间记录暂不可用");
+    for (auto *button : {ui->pb_join, ui->pb_create, ui->pb_update}) {
+        button->setMinimumWidth(120);
+        button->setMaximumWidth(150);
+        button->setFixedHeight(112);
+        button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        button->setIconSize(QSize(30, 30));
+    }
+    ui->pb_update->setIcon(style()->standardIcon(QStyle::SP_ArrowDown));
+    m_updates = new ReleaseUpdater(ui->pb_update, ui->wdg_bottom);
+    connect(m_updates, &ReleaseUpdater::installStarted, this, &demoDialog::SIG_close);
     ui->pb_setup->setIcon(QIcon());
     ui->pb_setup->setText("设置");
     ui->pb_setup->setFixedSize(52, 32);
@@ -52,6 +55,12 @@ void demoDialog::slot_setLatency(int latencyMs, const QString &source)
 demoDialog::~demoDialog()
 {
     delete ui;
+}
+
+void demoDialog::showEvent(QShowEvent *event)
+{
+    CustomMoveDialog::showEvent(event);
+    m_updates->checkOnShow();
 }
 
 void demoDialog::closeEvent(QCloseEvent *event)
@@ -120,6 +129,7 @@ void demoDialog::on_pb_icon_clicked()
 
 void demoDialog::slot_setPushButton_enable(bool flag)
 {
+    m_updates->setPaused(!flag);
     ui->pb_create->setEnabled(flag);
     ui->pb_join->setEnabled(flag);
 }

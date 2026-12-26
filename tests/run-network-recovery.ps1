@@ -1,13 +1,14 @@
 param(
     [string]$QtRoot = 'E:\App\Qt\6.11.1\msvc2022_64',
-    [string]$VsDevCmd = 'C:\Program Files\Microsoft Visual Studio\18\Community\Common7\Tools\VsDevCmd.bat'
+    [string]$VsDevCmd = 'C:\Program Files\Microsoft Visual Studio\18\Community\Common7\Tools\VsDevCmd.bat',
+    [switch]$UseClientCore
 )
 
 $ErrorActionPreference = 'Stop'
 $project = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $build = Join-Path $project 'build-msvc-tests'
 & (Join-Path $project 'packaging\build-qmake-msvc.ps1') -ProjectFile (Join-Path $PSScriptRoot 'network_recovery.pro') `
-    -BuildDir $build -QtRoot $QtRoot -VsDevCmd $VsDevCmd
+    -UseClientCore:$UseClientCore -BuildDir $build -QtRoot $QtRoot -VsDevCmd $VsDevCmd
 $testExecutable = Join-Path $build 'release\network_recovery.exe'
 
 $runtimePaths = @(

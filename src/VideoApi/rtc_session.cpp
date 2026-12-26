@@ -1,11 +1,10 @@
 #include "rtc_session.h"
+#include "AudioApi/room_audio.h"
 #include "diagnostics.h"
+#include "remote_video_frames.h"
 #include "track_publication_state.h"
 #include <QThread>
 #include <QTimer>
-#include <QPointer>
-#include <QMutex>
-#include <QMutexLocker>
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <chrono>
@@ -13,17 +12,91 @@
 #include <cstring>
 #include <future>
 #include <functional>
-#include <mutex>
 #include <optional>
 #include <type_traits>
-#include <unordered_map>
 #include <set>
+#include <livekit/audio_processing_module.h>
 #include <livekit/livekit.h>
 
 namespace {
 struct SdkLifetime {
     SdkLifetime() { livekit::initialize(livekit::LogLevel::Warn); }
     ~SdkLifetime() { livekit::shutdown(); }
+};
+
+// AudioSource(queue=0) and the WebRTC APM both consume 10 ms mono blocks.
+// Keep both on the same thread, independent of video track publication.
+class AudioPublisher final : public QObject {
+public:
+    static constexpr int Samples = RoomAudioMixer::SamplesPerBlock;
+    static constexpr int Bytes = Samples * sizeof(qint16);
+
+    void setSource(std::shared_ptr<livekit::AudioSource> source)
+    {
+        m_source = std::move(source);
+        m_processor.reset();
+        m_bypass = false;
+    }
+
+    void capture(const QByteArray &mic, const QByteArray &system, const QByteArray &reference)
+    {
+        if (!m_source) return;
+        const QByteArray &input = mic.isEmpty() ? system : mic;
+        auto frame = livekit::AudioFrame::create(48000, 1, Samples);
+        for (qsizetype offset = 0; offset + Bytes <= input.size(); offset += Bytes) {
+            const char *raw = input.constData() + offset;
+            std::memcpy(frame.data().data(), raw, Bytes);
+            if (!mic.isEmpty()) {
+                if (!m_bypass) {
+                    const char *speaker = offset + Bytes <= reference.size()
+                            ? reference.constData() + offset : nullptr;
+                    processVoice(frame, raw, speaker);
+                }
+                // Never send music or shared desktop audio through speech filters.
+                if (!system.isEmpty()) {
+                    for (int i = 0; i < Samples; ++i) {
+                        qint16 sample;
+                        std::memcpy(&sample, system.constData() + offset + i * sizeof(sample), sizeof(sample));
+                        auto &out = frame.data()[i];
+                        const int mixed = static_cast<int>(std::lround((out + sample) * 0.70710678));
+                        out = static_cast<qint16>(qBound(-32768, mixed, 32767));
+                    }
+                }
+            }
+            m_source->captureFrame(frame);
+        }
+    }
+
+private:
+    void processVoice(livekit::AudioFrame &frame, const char *raw, const char *speaker)
+    {
+        try {
+            if (!m_processor) {
+                livekit::AudioProcessingModule::Options options;
+                options.echo_cancellation = true;
+                options.noise_suppression = true;
+                options.auto_gain_control = true;
+                options.high_pass_filter = true;
+                m_processor = std::make_unique<livekit::AudioProcessingModule>(options);
+            }
+            auto reverse = livekit::AudioFrame::create(48000, 1, Samples);
+            if (speaker) std::memcpy(reverse.data().data(), speaker, Bytes);
+            m_processor->processReverseStream(reverse);
+            // Estimate the render delay using the requested QAudioSink buffer.
+            m_processor->setStreamDelayMs(RoomAudioMixer::PlaybackBufferMs);
+            m_processor->processStream(frame);
+        } catch (...) {
+            // APM operates in place and can fail after modifying a frame.
+            std::memcpy(frame.data().data(), raw, Bytes);
+            m_bypass = true;
+            m_processor.reset();
+            DiagnosticLogger::instance().logEvent(QStringLiteral("microphone_processing_unavailable"));
+        }
+    }
+
+    std::shared_ptr<livekit::AudioSource> m_source;
+    std::unique_ptr<livekit::AudioProcessingModule> m_processor;
+    bool m_bypass = false;
 };
 
 bool isPublicationTimeout(const QString &detail) {
@@ -69,7 +142,8 @@ struct RtcSession::Impl : livekit::RoomDelegate {
     std::shared_ptr<livekit::LocalVideoTrack> videoTrack;
     std::shared_ptr<livekit::AudioSource> audio;
     std::shared_ptr<livekit::LocalAudioTrack> audioTrack;
-    std::atomic_int remoteAudioPending {0};
+    QThread audioThread;
+    AudioPublisher *audioWorker = new AudioPublisher;
     int videoWidth=0, videoHeight=0, videoFps=0, videoBitrate=0;
     bool videoScreen=false;
     bool waitingForKeyframe=true;
@@ -81,10 +155,12 @@ struct RtcSession::Impl : livekit::RoomDelegate {
     qint64 lastStatsMs = 0;
     TrackPublicationState videoPublication;
     std::atomic_bool starting {false};
-    std::mutex framesMutex;
-    struct Mailbox { QImage image; bool pending=false; };
-    std::unordered_map<std::string,Mailbox> mailboxes;
+    RemoteVideoFrames remoteFrames;
     explicit Impl(RtcSession *o): owner(o),worker(new QObject),feedback(new QTimer(worker)) {
+        audioWorker->moveToThread(&audioThread);
+        QObject::connect(&audioThread, &QThread::finished, audioWorker, &QObject::deleteLater);
+        audioThread.setObjectName(QStringLiteral("MeetingAudioPublisher"));
+        audioThread.start();
         worker->moveToThread(&thread);
         QObject::connect(&thread,&QThread::finished,worker,&QObject::deleteLater);
         feedback->setInterval(100);
@@ -107,6 +183,7 @@ struct RtcSession::Impl : livekit::RoomDelegate {
     ~Impl(){
         QMetaObject::invokeMethod(worker,[this]{cleanup();},Qt::BlockingQueuedConnection);
         thread.quit();thread.wait();
+        audioThread.quit();audioThread.wait();
     }
     // Capture the generation at the source of each callback; old rooms cannot update the UI.
     void post(std::function<void(RtcSession*)> fn) {
@@ -130,6 +207,7 @@ struct RtcSession::Impl : livekit::RoomDelegate {
                     const double rttMs = mediaRttMs(stats);
                     double lossPercent = -1.0;
                     double jitterMs = -1.0;
+                    bool hasVideo = false;
                     quint64 bytesSent = 0;
                     quint64 framesSent = 0;
                     for (const auto &record : stats.publisher_stats) {
@@ -137,7 +215,8 @@ struct RtcSession::Impl : livekit::RoomDelegate {
                             using T = std::decay_t<decltype(typed)>;
                             if constexpr (std::is_same_v<T, livekit::RtcOutboundRtpStats>) {
                                 if (typed.stream.kind == "video") {
-                                    bytesSent = qMax(bytesSent, typed.sent.bytes_sent);
+                                    hasVideo = true;
+                                    bytesSent = qMax(bytesSent, quint64(typed.sent.bytes_sent));
                                     framesSent = qMax(framesSent,
                                                       static_cast<quint64>(typed.outbound.frames_sent));
                                 }
@@ -157,17 +236,21 @@ struct RtcSession::Impl : livekit::RoomDelegate {
                                 && in->received.jitter >= 0.0)
                             jitterMs = qMax(jitterMs, in->received.jitter * 1000.0);
                     }
-                    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+                    const qint64 nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now().time_since_epoch()).count();
+                    double fps = -1.0;
                     double bitrate = -1.0;
                     quint64 frameDelta = 0;
                     quint64 byteDelta = 0;
-                    if (lastStatsMs > 0 && nowMs > lastStatsMs && bytesSent >= lastStatsBytes) {
+                    if (hasVideo && lastStatsMs > 0 && nowMs > lastStatsMs &&
+                            bytesSent >= lastStatsBytes && framesSent >= lastStatsFrames) {
                         byteDelta = bytesSent - lastStatsBytes;
-                        frameDelta = framesSent >= lastStatsFrames ? framesSent - lastStatsFrames : 0;
+                        frameDelta = framesSent - lastStatsFrames;
+                        fps = double(frameDelta) * 1000.0 / (nowMs - lastStatsMs);
                         bitrate = static_cast<double>(byteDelta) * 8000.0
                                 / static_cast<double>(nowMs - lastStatsMs);
                     }
-                    lastStatsMs = nowMs;
+                    lastStatsMs = hasVideo ? nowMs : 0;
                     lastStatsBytes = bytesSent;
                     lastStatsFrames = framesSent;
                     DiagnosticLogger::instance().recordLiveKitStats(
@@ -175,9 +258,10 @@ struct RtcSession::Impl : livekit::RoomDelegate {
                                 frameDelta, byteDelta,
                                 owner->m_videoPending.load() ? 1 : 0);
                     const int latency = rttMs >= 0.0 && rttMs < 2147483647.0 ? qRound(rttMs) : -1;
-                    post([latency](RtcSession *o) {
+                    post([latency, fps, bitrate, lossPercent, jitterMs, rttMs](RtcSession *o) {
                         if (o->state() != State::Connected) return;
                         Q_EMIT o->SIG_latencyMeasured(latency);
+                        Q_EMIT o->SIG_statsUpdated(fps, bitrate, lossPercent, jitterMs, rttMs);
                         DiagnosticLogger::instance().logEvent(QStringLiteral("media_latency"),
                                                               {{QStringLiteral("rtt_ms"), latency}});
                     });
@@ -201,6 +285,9 @@ struct RtcSession::Impl : livekit::RoomDelegate {
     }
     void cleanup() {
         feedback->stop();
+        // Finish outstanding audio writes before disconnecting or replacing the room.
+        QMetaObject::invokeMethod(audioWorker, [this] { audioWorker->setSource({}); },
+                                  Qt::BlockingQueuedConnection);
         statsFuture.reset();
         statsTicks = 0;
         lastStatsBytes = lastStatsFrames = 0;
@@ -210,7 +297,7 @@ struct RtcSession::Impl : livekit::RoomDelegate {
         videoTrack.reset();video.reset();audioTrack.reset();audio.reset();room.reset();
         videoWidth=videoHeight=0;waitingForKeyframe=true;
         starting = false;
-        std::lock_guard<std::mutex> lock(framesMutex);mailboxes.clear();
+        remoteFrames.clear();
     }
     void begin(Config config,quint64 g,int attempt = 0) {
         if(owner->m_generation.load()!=g)return;
@@ -242,6 +329,9 @@ struct RtcSession::Impl : livekit::RoomDelegate {
             if(auto lp=room->localParticipant().lock())audioTrack=lp->publishAudioTrack("meeting-audio",audio,livekit::TrackSource::SOURCE_MICROPHONE);
             if(!audioTrack)throw std::runtime_error("Unable to publish audio track");
             if(owner->m_generation.load()!=g){cleanup();return;}
+            QMetaObject::invokeMethod(audioWorker, [publisher = audioWorker, source = audio] {
+                publisher->setSource(source);
+            }, Qt::QueuedConnection);
             DiagnosticLogger::instance().logEvent(QStringLiteral("livekit_audio_track_publish_succeeded"),
                                                   {{QStringLiteral("elapsed_ms"), phaseTimer.elapsed()}});
             for(const auto &weak:room->remoteParticipants())if(auto p=weak.lock())participant(p.get());
@@ -276,7 +366,9 @@ struct RtcSession::Impl : livekit::RoomDelegate {
     }
     void onParticipantConnected(livekit::Room&,const livekit::ParticipantConnectedEvent &e) override {participant(e.participant);}
     void onParticipantDisconnected(livekit::Room&,const livekit::ParticipantDisconnectedEvent &e) override {
-        if(!e.participant)return;const QString id=QString::fromStdString(e.participant->identity());
+        if (!e.participant) return;
+        const QString id = QString::fromStdString(e.participant->identity());
+        remoteFrames.remove(id);
         post([id](RtcSession *o){Q_EMIT o->SIG_participantLeft(id);});
     }
     void onTrackSubscribed(livekit::Room &r,const livekit::TrackSubscribedEvent &e) override {
@@ -285,47 +377,52 @@ struct RtcSession::Impl : livekit::RoomDelegate {
         const QString qid=QString::fromStdString(id);
         if(e.track->kind()==livekit::TrackKind::KIND_VIDEO) {
             livekit::VideoStream::Options opts;opts.capacity=2;opts.format=livekit::VideoBufferType::BGRA;
-            r.setOnVideoFrameCallback(id,name,[this,id,qid](const livekit::VideoFrame &f,std::int64_t) {
-                if(f.type()!=livekit::VideoBufferType::BGRA||f.width()<1||f.height()<1||f.dataSize()<std::size_t(f.width())*f.height()*4)return;
-                // The SDK owns f only for this callback. Copy and free large
-                // buffers outside the lock shared with the GUI and other tracks.
-                QImage next = QImage(f.data(), f.width(), f.height(), f.width()*4,
-                                     QImage::Format_ARGB32).copy();
-                if (next.isNull()) return;
-                bool schedule=false;
-                {
-                    std::lock_guard<std::mutex> lock(framesMutex);
-                    auto &box=mailboxes[id];
-                    box.image.swap(next);
-                    if(!box.pending){box.pending=true;schedule=true;}
-                }
-                if(schedule)post([this,id,qid](RtcSession *o){
-                    QImage image;
-                    {std::lock_guard<std::mutex> lock(framesMutex);auto it=mailboxes.find(id);if(it==mailboxes.end())return;image=std::move(it->second.image);it->second.pending=false;}
-                    Q_EMIT o->SIG_remoteVideoFrame(qid,image);
+            const auto track = remoteFrames.subscribe(qid, e.track->sid());
+            const quint64 session = generation.load();
+            r.setOnVideoFrameCallback(id,name,[this,track,qid,session](const livekit::VideoFrame &f,std::int64_t) {
+                if (session != owner->m_generation.load() || f.type() != livekit::VideoBufferType::BGRA)
+                    return;
+                if (!remoteFrames.enqueue(track, f.data(), f.width(), f.height(), f.dataSize()))
+                    return;
+                post([this,track,qid](RtcSession *o){
+                    const QImage image = remoteFrames.take(track);
+                    if (!image.isNull()) Q_EMIT o->SIG_remoteVideoFrame(qid, image);
                 });
             },opts);
         }else if(e.track->kind()==livekit::TrackKind::KIND_AUDIO){
             livekit::AudioStream::Options opts;opts.capacity=5;
-            r.setOnAudioFrameCallback(id,name,[this,qid](const livekit::AudioFrame &f){
-                if(f.sampleRate()<=0||f.numChannels()<1||f.samplesPerChannel()<1||remoteAudioPending.load()>=12)return;
-                const int count=static_cast<int>(static_cast<qint64>(f.samplesPerChannel())*48000/f.sampleRate());
-                if(count<1||count>4800)return;
-                QByteArray pcm(count*2,0);
-                for(int i=0;i<count;++i){
-                    const int source=qMin(f.samplesPerChannel()-1,static_cast<int>(static_cast<qint64>(i)*f.sampleRate()/48000));
-                    int sample=0;for(int c=0;c<f.numChannels();++c)sample+=f.data()[source*f.numChannels()+c];
-                    const auto mono=static_cast<std::int16_t>(sample/f.numChannels());std::memcpy(pcm.data()+i*2,&mono,2);
+            const quint64 session = generation.load();
+            r.setOnAudioFrameCallback(id,name,[this,qid,session](const livekit::AudioFrame &f){
+                if (session != owner->m_generation.load() || f.sampleRate() <= 0 ||
+                    f.numChannels() < 1 || f.samplesPerChannel() < 1 ||
+                    f.data().size() < std::size_t(f.samplesPerChannel()) * f.numChannels()) return;
+                const int rate = f.sampleRate();
+                const int channels = f.numChannels();
+                const qint64 count = qint64(f.samplesPerChannel()) * 48000 / rate;
+                if (count < 1 || count > 4800) return;
+                QByteArray pcm(count * sizeof(qint16), Qt::Uninitialized);
+                if (rate == 48000 && channels == 1) {
+                    std::memcpy(pcm.data(), f.data().data(), pcm.size());
+                } else {
+                    for (int i = 0; i < count; ++i) {
+                        const auto offset = (qint64(i) * rate / 48000) * channels;
+                        qint64 sum = 0;
+                        for (int c = 0; c < channels; ++c) sum += f.data()[offset + c];
+                        const auto mono = static_cast<qint16>(sum / channels);
+                        std::memcpy(pcm.data() + i * sizeof(mono), &mono, sizeof(mono));
+                    }
                 }
-                const quint64 g=generation.load();++remoteAudioPending;
-                QMetaObject::invokeMethod(owner,[this,o=owner,g,qid,pcm]{
-                    --remoteAudioPending;if(o->m_generation.load()==g)Q_EMIT o->SIG_remoteAudio(qid,pcm);
-                },Qt::QueuedConnection);
+                if (session == owner->m_generation.load()) Q_EMIT owner->SIG_remoteAudio(qid, pcm);
             },opts);
         }
     }
     void onTrackUnsubscribed(livekit::Room&,const livekit::TrackUnsubscribedEvent &e) override {
-        if(e.participant&&e.track&&e.track->kind()==livekit::TrackKind::KIND_VIDEO){const QString id=QString::fromStdString(e.participant->identity());post([id](RtcSession *o){Q_EMIT o->SIG_remoteVideoStopped(id);});}
+        if (!e.participant || !e.track || e.track->kind() != livekit::TrackKind::KIND_VIDEO) return;
+        const QString id = QString::fromStdString(e.participant->identity());
+        if (!remoteFrames.unsubscribe(id, e.track->sid())) return;
+        post([this, id](RtcSession *o) {
+            if (!remoteFrames.hasSubscription(id)) Q_EMIT o->SIG_remoteVideoStopped(id);
+        });
     }
     void onReconnecting(livekit::Room&,const livekit::ReconnectingEvent&) override {
         DiagnosticLogger::instance().logEvent(QStringLiteral("livekit_reconnecting"));
@@ -443,12 +540,19 @@ RtcSession::~RtcSession(){++m_generation;m_impl.reset();}
 bool RtcSession::isAvailable(){return true;}
 void RtcSession::setState(State s,const QString &d){m_state=s;Q_EMIT SIG_stateChanged(s,d);}
 bool RtcSession::start(const Config &c){
-    if((c.gatewayUrl.scheme()!="wss"&&c.gatewayUrl.scheme()!="ws")||c.gatewayUrl.host().isEmpty()||c.liveKitToken.isEmpty())return false;
+    const auto &url = c.gatewayUrl;
+    if (!url.isValid() || (url.scheme() != "wss" && url.scheme() != "ws")
+        || url.host().isEmpty() || !url.userInfo().isEmpty() || url.port() == 0
+        || c.liveKitToken.trimmed().isEmpty()) return false;
     const quint64 g=++m_generation;setState(State::Connecting,QStringLiteral("正在连接音视频…"));
     QMetaObject::invokeMethod(m_impl->worker,[impl=m_impl.get(),c,g]{impl->begin(c,g);},Qt::QueuedConnection);return true;
 }
 void RtcSession::stop(){++m_generation;setState(State::Disconnected,QStringLiteral("已离开房间"));QMetaObject::invokeMethod(m_impl->worker,[impl=m_impl.get()]{impl->cleanup();},Qt::QueuedConnection);}
 bool RtcSession::canAcceptVideo()const{return m_state==State::Connected&&!m_videoPending.load();}
+void RtcSession::setRemoteVideoView(const QString &stageIdentity, bool thumbnailsVisible)
+{
+    m_impl->remoteFrames.setView(stageIdentity, thumbnailsVisible);
+}
 bool RtcSession::publishH264(const QByteArray &b,bool key,int w,int h,int fps,int bitrate,bool screen){
     if(m_state!=State::Connected||b.isEmpty()||w<2||h<2)return false;
     bool expected=false;if(!m_videoPending.compare_exchange_strong(expected,true)){Q_EMIT SIG_keyframeRequested();return false;}
@@ -456,19 +560,32 @@ bool RtcSession::publishH264(const QByteArray &b,bool key,int w,int h,int fps,in
     QMetaObject::invokeMethod(m_impl->worker,[impl=m_impl.get(),b,key,w,h,fps,bitrate,screen,g]{impl->capture(b,key,w,h,fps,bitrate,screen,g);},Qt::QueuedConnection);return true;
 }
 void RtcSession::publishAudio(const QByteArray &pcm,int rate,int channels){
-    if(m_state!=State::Connected||rate!=48000||channels!=1||pcm.isEmpty()||pcm.size()%2)return;
-    if(m_audioPending.load()>=5)return; ++m_audioPending;
-    const quint64 g=m_generation.load();
-    QMetaObject::invokeMethod(m_impl->worker,[this,pcm,g]{
-        try{if(g==m_generation.load()&&g==m_impl->generation&&m_impl->audio){
-            std::vector<std::int16_t> samples(static_cast<std::size_t>(pcm.size()/2));std::memcpy(samples.data(),pcm.constData(),pcm.size());
-            // AudioSource(queue=0) accepts exactly 10 ms per capture call.
-            for(std::size_t off=0;off+480<=samples.size();off+=480) {
-                std::vector<std::int16_t> chunk(samples.begin()+off,samples.begin()+off+480);
-                m_impl->audio->captureFrame(livekit::AudioFrame(std::move(chunk),48000,1,480));
-            }
-        }}catch(const std::exception &e){m_impl->report(e.what());} --m_audioPending;
-    },Qt::QueuedConnection);
+    if (rate == 48000 && channels == 1) publishAudioInput({}, pcm, {});
+}
+void RtcSession::publishAudioInput(const QByteArray &microphone, const QByteArray &systemAudio,
+                                   const QByteArray &speakerReference)
+{
+    if (m_state != State::Connected) return;
+    if (!microphone.isEmpty() && !systemAudio.isEmpty() && microphone.size() != systemAudio.size()) return;
+    const qsizetype bytes = microphone.isEmpty() ? systemAudio.size() : microphone.size();
+    if (bytes < AudioPublisher::Bytes || bytes % AudioPublisher::Bytes) return;
+    const qsizetype blocks = bytes / AudioPublisher::Bytes;
+    if (blocks > 10 || m_audioPending.load() + blocks > 10) return; // 100 ms maximum backlog
+    m_audioPending += static_cast<int>(blocks);
+    const quint64 g = m_generation.load();
+    const auto queued = std::chrono::steady_clock::now();
+    const bool accepted = QMetaObject::invokeMethod(m_impl->audioWorker,
+            [this, impl = m_impl.get(), microphone, systemAudio, speakerReference, blocks, g, queued] {
+        try {
+            if (g == m_generation.load() && g == impl->generation &&
+                    std::chrono::steady_clock::now() - queued < std::chrono::milliseconds(100))
+                impl->audioWorker->capture(microphone, systemAudio, speakerReference);
+        } catch (const std::exception &e) {
+            impl->report(e.what());
+        }
+        m_audioPending -= static_cast<int>(blocks);
+    }, Qt::QueuedConnection);
+    if (!accepted) m_audioPending -= static_cast<int>(blocks);
 }
 void RtcSession::stopVideo(){const quint64 g=m_generation.load();QMetaObject::invokeMethod(m_impl->worker,[impl=m_impl.get(),g]{
     if(impl->generation!=g)return;

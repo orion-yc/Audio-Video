@@ -27,7 +27,9 @@ Audio-Video 是面向小型会议场景的 Windows 桌面客户端。客户端�
 | 摄像头视频 | H.264 编码，优先 NVENC，其次尝试 Windows 硬件编码，最后回退到 OpenH264 |
 | 桌面共享 | 支持 720p、1080p、1440p、4K，以及 15/30/60 FPS |
 | 鼠标合成 | 共享桌面时自动将鼠标指针合成到画面 |
-| 语音与系统声音 | 麦克风和 Windows WASAPI loopback 混音后发送 |
+| 语音与系统声音 | WebRTC 麦克风经过降噪、回声消除与自动增益处理，再混入 Windows 系统声音 |
+| 网络面板 | 点击会议左上角的延迟标签，查看实际发送帧率、码率、丢包、抖动和 RTT |
+| 版本更新 | 在大厅检查 GitHub 稳定版，按需下载安装包或便携 ZIP 并校验 SHA-256 |
 | WebRTC 媒体 | LiveKit C++ SDK 1.13.0，使用预编码 H.264 源和 Opus 音频 |
 | 连接恢复 | 登录、媒体连接、轨道发布和桌面共享停滞检测 |
 | 诊断日志 | 异步记录启动信息、编码器选择、共享阶段耗时和网络统计 |
@@ -61,6 +63,19 @@ flowchart LR
 便携版中的 DLL、`config.ini`、级联分类器和许可证文件需要与 `Audio-Video.exe` 保持相对位置不变。
 安装版覆盖升级时保留已有的 `config.ini`。更新便携版时建议解压到新目录，再复制原来的配置文件。
 
+### 使用会议控件
+
+- 在 WebRTC 房间右键点击成员卡片，可在本机将该成员的播放音量设为静音、50%、100% 或 150%。离开房间后音量设置清空。
+- 单击成员卡片可固定主画面。主画面保留接收到的分辨率，其余视频以最高约 15 FPS、384 × 216 以内的缩略图显示。隐藏列表会暂停生成这些缩略图。
+- 共享前选择显示器、画质和帧率。共享中的显示器断开时，客户端会停止共享和系统声音。重新选好显示器后需手动勾选桌面采集。
+- 点左上角的延迟标签可以调整 WebRTC 共享策略。默认的 **画质优先** 保持目标码率。**流畅优先** 在持续拥塞时较快降低码率，**智能调节** 会等更长时间并逐级降低。后两种模式都会在网络稳定后逐步恢复。分辨率和目标帧率始终由你选择。
+
+### 在大厅检查更新
+
+登录后，大厅默认每天向本项目的 GitHub Releases 查询一次稳定版。取消勾选“每天自动检查 GitHub 稳定版”即可关闭自动查询，仍可点击 **检查更新**。仅在主动点击下载后才会获取文件，创建或加入房间会中止正在进行的更新请求。
+
+客户端会核对发布版本、文件名、大小和 GitHub 提供的 SHA-256。安装版在再次确认后退出并启动安装程序，便携版会打开 ZIP 所在目录，供你解压到新目录。仅上传到 Actions 的 Artifact 不会出现在更新提示中。
+
 ### 在 GitHub Actions 手动打包
 
 1. 在 [Package Windows MSVC](https://github.com/orion-yc/Audio-Video/actions/workflows/package-msvc.yml) 中点击 **Run workflow**。
@@ -74,14 +89,14 @@ flowchart LR
 gh workflow run package-msvc.yml --ref dev
 ```
 
-工作流缓存 Qt 和 LiveKit 压缩包，使用 jom 并行编译，并运行本地网关恢复、H.264 编解码和网络恢复测试。打包后还会检查两个版本的启动、文件版本和覆盖安装时的配置保留情况。真实 WebRTC 联调需另外执行。
+工作流缓存 Qt 和 LiveKit 压缩包，使用 jom 并行编译。客户端和网络恢复测试共用一次构建的静态库。测试还覆盖网关重试、多人混音、远端缩略图、版本校验和 H.264 编解码。打包后还会检查两个版本的启动、文件版本和覆盖安装时的配置保留情况。真实 WebRTC 联调需另外执行。
 
 ### 从源码构建
 
 Windows PowerShell 下直接运行脚本会使用 `VERSION.txt`，也可以显式传入版本号。
 
 ```powershell
-.\packaging\build-release-msvc.ps1 -Version 2.0.2
+.\packaging\build-release-msvc.ps1 -Version 2.0.3
 ```
 
 也可以运行仓库根目录的 `build-latest-msvc.bat`。该批处理会获取并快进 `origin/dev`，然后调用 MSVC 发布构建脚本。若 `PATH` 中有 `jom.exe`，构建和测试会使用它并行编译，否则使用 `nmake`。
@@ -89,12 +104,12 @@ Windows PowerShell 下直接运行脚本会使用 `VERSION.txt`，也可以显�
 构建完成后，发布文件位于：
 
 ```text
-dist\MSVC\Audio-Video-MSVC-Setup-2.0.2.exe
-dist\MSVC\Audio-Video-MSVC-Portable-2.0.2.zip
-dist\MSVC\Audio-Video-MSVC-SHA256-2.0.2.txt
+dist\MSVC\Audio-Video-MSVC-Setup-2.0.3.exe
+dist\MSVC\Audio-Video-MSVC-Portable-2.0.3.zip
+dist\MSVC\Audio-Video-MSVC-SHA256-2.0.3.txt
 ```
 
-将下载的三个文件放在同一目录，在 Git Bash 或 Linux 中运行 `sha256sum -c Audio-Video-MSVC-SHA256-2.0.2.txt`，检查 EXE 和 ZIP。其他版本请替换命令中的版本号。
+将下载的三个文件放在同一目录，在 Git Bash 或 Linux 中运行 `sha256sum -c Audio-Video-MSVC-SHA256-2.0.3.txt`，检查 EXE 和 ZIP。其他版本请替换命令中的版本号。
 
 ## 环境要求
 
@@ -189,7 +204,7 @@ WebRTC 联调工程位于 `tests\webrtc_integration.pro`，脚本为 `tests\run-
 <details>
 <summary>桌面共享卡顿或文字不清晰</summary>
 
-先查看共享状态中的采集、编码、入队和丢帧数据，再查看 `%APPDATA%\Audio-Video\diagnostics` 中的 RTT、丢包、抖动、实际码率和各阶段 P95。高分辨率共享同时受 GPU、CPU、上行带宽和接收端解码能力影响。
+先点击会议左上角的延迟标签，比较采集、编码、入队、实际发送和丢帧数据，再查看 `%APPDATA%\Audio-Video\diagnostics` 中的 RTT、丢包、抖动、实际码率和各阶段 P95。高分辨率共享同时受 GPU、CPU、上行带宽和接收端解码能力影响。
 
 </details>
 
@@ -221,7 +236,9 @@ packaging/     MSVC 构建、LiveKit SDK、运行库整理和安装包脚本
 deploy/        TCP/FRP 服务端部署模板
 docs/          WebRTC 迁移和网络诊断文档
 images/        应用图标和界面资源
-Meeting02.pro  Qt qmake 工程文件
+Meeting02.pro  客户端 qmake 工程
+client.pri     客户端和网络测试共用的源码、表单和依赖清单
+client-core.pro  Windows 打包工作流复用的静态库工程
 LICENSE        GNU GPL v3 许可证
 ```
 
