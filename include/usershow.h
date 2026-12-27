@@ -21,6 +21,7 @@ signals:
 public:
     explicit UserShow(QWidget *parent = nullptr);
     ~UserShow();
+    void setMediaPending(bool pending);
 public slots:
     void slot_setInfo(int id, QString name);
     void slot_setImage(QImage &img);

@@ -408,6 +408,13 @@ void applyAppStyle(QApplication &application)
             font-weight: 600;
         }
 
+        UserShow QLabel#lb_mediaPending {
+            background: #16191D;
+            color: #BEC4CC;
+            font-size: 12px;
+            padding: 3px;
+        }
+
         QCheckBox {
             color: #BEC4CC;
             min-height: 30px;

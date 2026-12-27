@@ -44,6 +44,7 @@
 #include "rtc_session.h"
 #include "release_update_checks.h"
 #include "remote_video_checks.h"
+#include "desktop_frame_checks.h"
 #include "track_publication_state.h"
 
 struct NetworkRecoveryTest {
@@ -87,6 +88,7 @@ int NetworkRecoveryTest::run(int argc, char **argv)
 
     checkReleaseUpdates(check);
     checkRemoteVideo(check);
+    checkDesktopFrame(check);
 
     DesktopRateControl rate;
     constexpr int ceiling = 8000000;
@@ -447,6 +449,33 @@ int NetworkRecoveryTest::run(int argc, char **argv)
         directory->setRooms(rooms, {});
         lobby.hide();
         check(cancelled == 2 && !table->rowCount(), "hiding the lobby discards room details");
+        lobby.collapseRoomDirectory();
+        lobby.show();
+        auto *title = lobby.findChild<QWidget*>("wdg_title");
+        auto *profile = lobby.findChild<QWidget*>("wdg_user");
+        auto *actions = lobby.findChild<QWidget*>("wdg_room");
+        const auto anchored = [&] {
+            return title && profile && actions && title->mapTo(&lobby, QPoint()).y() == 0
+                    && profile->y() == title->height() && actions->y() == profile->geometry().bottom() + 1;
+        };
+        bool stable = true;
+        for (int i = 0; i < 10; ++i) {
+            toggle->click();
+            directory->setRooms(rooms, {});
+            lobby.resize(540, 620 + i);
+            app.processEvents();
+            stable = stable && anchored() && directory->y() == 306
+                    && directory->height() == lobby.height() - 306;
+            toggle->click();
+            app.processEvents();
+            stable = stable && anchored() && lobby.height() == 306 && !directory->isVisible();
+        }
+        check(stable, "repeated resize and directory toggles preserve a compact top-aligned lobby");
+        // Emulate a native resize still holding the expanded minimum for one layout pass.
+        lobby.setMaximumHeight(506);
+        lobby.resize(540, 506);
+        app.processEvents();
+        check(anchored(), "surplus space after collapse cannot split the title, profile and actions");
     }
 
     kernel->m_useWebRtc = true;
@@ -475,6 +504,42 @@ int NetworkRecoveryTest::run(int argc, char **argv)
     kernel->m_gateway->failed("login", "test login failure");
     check(!kernel->m_webRegistration && !kernel->m_webAvatarChanged && kernel->m_webAvatar.isEmpty(),
           "failed automatic login cannot apply registration profile to a later account");
+
+    kernel->m_userid = 7;
+    kernel->m_webRoomName = "room-current";
+    kernel->slot_setJoinedRoom(1);
+    const QMap<int, QString> members{{7, "Me"}, {18, "Guest"}};
+    kernel->m_gateway->roomMembersReceived("room-old", members);
+    check(!kernel->m_mapIDToUserShow.count(18), "late room member snapshot cannot cross rooms");
+    kernel->m_gateway->roomMembersReceived("room-current", members);
+    app.processEvents();
+    check(kernel->m_mapIDToUserShow.size() == 2 && kernel->m_mapIDToUserShow.count(18),
+          "both members have tiles without chat, camera, microphone or LiveKit events");
+    auto *guest = kernel->m_mapIDToUserShow.at(18);
+    auto *guestName = guest->findChild<QLabel *>("lb_name");
+    auto *pending = guest->findChild<QLabel *>("lb_mediaPending");
+    check(guest->isVisible() && guestName && guestName->text() == "Guest" && pending && pending->isVisible(),
+          "gateway member shows a name and waiting status while media connects");
+    kernel->m_rtc->SIG_participantsSnapshot({{"user-18", "Guest"}});
+    kernel->m_roomAudio->mixer.setVolume(18, 50);
+    kernel->m_gateway->roomMembersReceived("room-current", members);
+    kernel->m_gateway->roomMembersReceived("room-current", {{7, "Me"}});
+    check(kernel->m_mapIDToUserShow.at(18) == guest && pending->isHidden()
+          && kernel->m_roomAudio->mixer.volume(18) == 50,
+          "delayed roster cannot remove a live participant or reset their volume");
+    kernel->m_gateway->roomMembersReceived("room-current", members);
+    kernel->m_rtc->SIG_participantsSnapshot({});
+    check(kernel->m_mapIDToUserShow.at(18) == guest && !pending->isHidden()
+          && !kernel->m_roomAudio->mixer.volume(18),
+          "lost media keeps the gateway member visible without playing stale audio");
+    kernel->m_gateway->roomMembersReceived("room-current", {{7, "Me"}});
+    check(!kernel->m_mapIDToUserShow.count(18), "confirmed departure removes the waiting member");
+    kernel->m_gateway->roomMembersReceived("room-current", members);
+    kernel->slot_quitRoom();
+    kernel->m_gateway->roomMembersReceived("room-current", members);
+    kernel->m_rtc->SIG_participantJoined("user-18", "Guest");
+    check(kernel->m_webMemberIds.isEmpty() && kernel->m_webMediaIds.isEmpty()
+          && kernel->m_mapIDToUserShow.empty(), "leave clears membership and ignores delayed callbacks");
 
     kernel->m_roomid = 1;
     kernel->m_rtc->SIG_participantJoined("user-22", "Remote");
@@ -511,12 +576,17 @@ int NetworkRecoveryTest::run(int argc, char **argv)
           "unavailable display stops sharing and discards pending frames without using primary");
 
     kernel->m_rtc->SIG_latencyMeasured(37);
-    kernel->updateLatencyDisplay(1600);
+    kernel->m_gateway->latencyMeasured(1600, 1200);
     check(latency->text().contains("37 ms") && latency->text().contains(QString::fromUtf8("媒体")),
           "slow gateway cannot overwrite room media RTT");
     auto *loginLatency = kernel->m_loginDialog->findChild<LatencyLabel*>();
     check(loginLatency->text().contains("1600 ms") && loginLatency->text().contains(QString::fromUtf8("网关")),
           "gateway latency is labelled and high values are preserved");
+    auto *lobbyLatency = kernel->m_demoDialog->findChild<LatencyLabel*>();
+    check(lobbyLatency && lobbyLatency->toolTip().contains("1200 ms")
+          && lobbyLatency->toolTip().contains("400 ms"), "gateway breaks down setup and response time");
+    kernel->m_gateway->latencyMeasured(-2, -1);
+    check(!lobbyLatency->toolTip().contains("1200 ms"), "failed probes clear previous timing details");
     kernel->m_rtc->SIG_latencyMeasured(1250);
     check(latency->text().contains("1250 ms"), "high media RTT is preserved without clamping");
     auto *metrics = kernel->m_roomDialog->findChild<QLabel*>("networkStats");

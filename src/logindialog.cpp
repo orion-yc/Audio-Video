@@ -116,9 +116,9 @@ LoginDialog::LoginDialog(QWidget *parent) :
     on_pb_clear_register_clicked();
 }
 
-void LoginDialog::slot_setLatency(int latencyMs, const QString &source)
+void LoginDialog::slot_setLatency(int latencyMs, const QString &source, int sentMs)
 {
-    m_latencyLabel->setLatency(latencyMs, source);
+    m_latencyLabel->setLatency(latencyMs, source, sentMs);
 }
 
 void LoginDialog::slot_setLoginPending(bool pending)

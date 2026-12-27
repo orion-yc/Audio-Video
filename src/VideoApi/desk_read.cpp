@@ -1,4 +1,5 @@
 #include "desk_read.h"
+#include "desktop_frame.h"
 #include "diagnostics.h"
 
 #include <QCursor>
@@ -181,6 +182,7 @@ void Desk_Read::processFrame(const FrameRequest &request, QImage image, DesktopC
     const int maxHeight = request.limit.height();
     QElapsedTimer scaleTimer;
     scaleTimer.start();
+    DesktopFrame::makeOpaque(image);
     if (image.width() > maxWidth || image.height() > maxHeight) {
         image = image.scaled(maxWidth, maxHeight,
                              Qt::KeepAspectRatio, Qt::FastTransformation);

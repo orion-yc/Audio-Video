@@ -113,6 +113,22 @@ void CKernal::setupWebRtc() {
         m_webRoomName = id;
         m_demoDialog->collapseRoomDirectory();
         slot_setJoinedRoom(1);
+        m_gateway->refreshRoomMembers();
+    });
+    connect(m_gateway, &GatewayClient::roomMembersReceived, this,
+            [this](const QString &room, const QMap<int, QString> &members) {
+        if (!m_roomid || room != m_webRoomName) return;
+        QSet<int> current;
+        for (auto it = members.cbegin(); it != members.cend(); ++it) {
+            if (it.key() == m_userid) continue;
+            current.insert(it.key());
+            ensureRemoteParticipant(it.key(), it.value());
+        }
+        // A snapshot may have been sent before a new LiveKit participant arrived.
+        for (int id : std::as_const(m_webMemberIds)) {
+            if (!current.contains(id) && !m_webMediaIds.contains(id)) removeWebParticipant(id);
+        }
+        m_webMemberIds = std::move(current);
     });
     connect(m_gateway,&GatewayClient::chatSent,this,[this](const QString &text){
         m_roomDialog->slot_appendChatMessage(m_userid,m_name,text,true);m_roomDialog->slot_clearChatInput();
@@ -129,7 +145,8 @@ void CKernal::setupWebRtc() {
             m_demoDialog->roomDirectory()->showError(detail);
             return;
         }
-        if(op=="avatar-fetch"||op=="health"||op=="leave")return;
+        // Keep the last good roster and live tracks through a failed background refresh.
+        if(op=="avatar-fetch"||op=="health"||op=="leave"||op=="members")return;
         if(op=="login"||op=="register"){
             m_loginPending=false;m_loginDeadline->stop();m_loginTimeoutTimer->stop();m_loginDialog->slot_setLoginPending(false);
         }
@@ -169,16 +186,32 @@ void CKernal::setupWebRtc() {
             QMessageBox::warning(m_demoDialog,QStringLiteral("音视频连接"),detail);
         }
     });
-    connect(m_rtc,&RtcSession::SIG_participantJoined,this,[this](const QString &identity,const QString &name){if(const int id=userId(identity))ensureRemoteParticipant(id,name);});
-    connect(m_rtc,&RtcSession::SIG_participantLeft,this,[this](const QString &identity){removeWebParticipant(userId(identity));});
+    connect(m_rtc, &RtcSession::SIG_participantJoined, this,
+            [this](const QString &identity, const QString &name) {
+        webMediaParticipantJoined(userId(identity), name);
+    });
+    connect(m_rtc, &RtcSession::SIG_participantLeft, this, [this](const QString &identity) {
+        webMediaParticipantLeft(userId(identity));
+    });
+    connect(m_rtc, &RtcSession::SIG_participantsSnapshot, this,
+            [this](const QMap<QString, QString> &participants) {
+        if (!m_roomid) return;
+        auto missing = m_webMediaIds;
+        for (auto it = participants.cbegin(); it != participants.cend(); ++it) {
+            const int id = userId(it.key());
+            missing.remove(id);
+            webMediaParticipantJoined(id, it.value());
+        }
+        for (int id : std::as_const(missing)) webMediaParticipantLeft(id);
+    });
     connect(m_roomDialog, &RoomDialog::SIG_remoteVideoViewChanged, m_rtc,
             [rtc = m_rtc](int id, bool visible) {
         rtc->setRemoteVideoView(id > 0 ? QStringLiteral("user-%1").arg(id) : QString(), visible);
     });
     connect(m_rtc,&RtcSession::SIG_remoteVideoFrame,this,[this](const QString &identity,QImage image){
         const int id = userId(identity);
-        if (!m_roomid || !id) return;
-        ensureRemoteParticipant(id);
+        if (!m_roomid || !id || id == m_userid) return;
+        if (!m_webMediaIds.contains(id)) webMediaParticipantJoined(id);
         slot_refleshUserImage(id, image);
     });
     connect(m_rtc,&RtcSession::SIG_remoteVideoStopped,this,[this](const QString &identity){clearUserVideo(userId(identity));});
@@ -251,6 +284,32 @@ void CKernal::webJoinRoom(const QString &selectedId)
     beginRoomRequest(RoomRequest::Join);
     m_gateway->joinRoom(id);
 }
+void CKernal::webMediaParticipantJoined(int id, const QString &name)
+{
+    if (!m_roomid || id <= 0 || id == m_userid) return;
+    ensureRemoteParticipant(id, name);
+    if (m_webMediaIds.contains(id)) return;
+    m_webMediaIds.insert(id);
+    m_roomAudio->mixer.add(id);
+    m_mapIDToUserShow.at(id)->setMediaPending(false);
+}
+
+void CKernal::webMediaParticipantLeft(int id)
+{
+    if (!m_roomid || !m_webMediaIds.remove(id)) return;
+    if (!m_webMemberIds.contains(id)) {
+        removeWebParticipant(id);
+        return;
+    }
+    // A media disconnect may only be a reconnect. Keep the member's avatar
+    // until the gateway confirms they left, but drop any buffered media.
+    m_roomAudio->mixer.remove(id);
+    clearUserVideo(id);
+    const auto tile = m_mapIDToUserShow.find(id);
+    if (tile != m_mapIDToUserShow.end()) tile->second->setMediaPending(true);
+    m_gateway->refreshRoomMembers();
+}
+
 void CKernal::removeWebParticipant(int id){
     if(id<=0||id==m_userid)return;
     const auto p=m_mapIDToUserShow.find(id);if(p!=m_mapIDToUserShow.end()){auto *widget=p->second;m_mapIDToUserShow.erase(p);m_roomDialog->slot_removeUser(widget);}

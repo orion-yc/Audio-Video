@@ -2,6 +2,7 @@
 #define RTC_SESSION_H
 #include <QByteArray>
 #include <QImage>
+#include <QMap>
 #include <QObject>
 #include <QString>
 #include <QUrl>
@@ -32,6 +33,7 @@ public:
 signals:
     void SIG_stateChanged(RtcSession::State state, QString detail);
     void SIG_participantJoined(QString identity, QString name);
+    void SIG_participantsSnapshot(QMap<QString, QString> participants);
     void SIG_participantLeft(QString identity);
     void SIG_remoteVideoFrame(QString participantIdentity, QImage image);
     void SIG_remoteVideoStopped(QString participantIdentity);

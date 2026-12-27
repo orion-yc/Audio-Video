@@ -9,6 +9,7 @@ UserShow::UserShow(QWidget *parent) :
     ui(new Ui::UserShow), m_id(0)
 {
     ui->setupUi(this);
+    ui->lb_mediaPending->hide();
 
     m_defaultImg.load(":/tx/36.jpg");
 
@@ -39,6 +40,15 @@ void UserShow::slot_setInfo(int id, QString name)
     m_id = id;
     m_name = name.trimmed();
     ui->lb_name->setText(m_name.isEmpty() ? "未设置昵称" : m_name);
+}
+
+void UserShow::setMediaPending(bool pending)
+{
+    ui->lb_mediaPending->setVisible(pending);
+    setContextMenuPolicy(pending ? Qt::NoContextMenu : Qt::CustomContextMenu);
+    setToolTip(pending ? QStringLiteral("已在房间内，等待音视频连接")
+                       : QStringLiteral("右键调整此成员的播放音量"));
+    update();
 }
 
 void UserShow::slot_setImage(QImage &img)
@@ -103,8 +113,9 @@ void UserShow::paintEvent(QPaintEvent *event)
         painter.setClipPath(clip);
 
         const int titleHeight = ui->lb_name->height();
+        const int statusHeight = ui->lb_mediaPending->isHidden() ? 0 : ui->lb_mediaPending->height();
         const QRectF availableRect(0, titleHeight, width(),
-                                   qMax(1, height() - titleHeight));
+                                   qMax(1, height() - titleHeight - statusHeight));
         QSizeF targetSize = m_img.size();
         if (m_viewScale <= 0.0) {
             targetSize.scale(availableRect.size(), Qt::KeepAspectRatio);

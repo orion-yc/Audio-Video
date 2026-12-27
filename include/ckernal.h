@@ -5,6 +5,7 @@
 #include <QAbstractSocket>
 #include <QByteArray>
 #include <QElapsedTimer>
+#include <QSet>
 #include <QTcpSocket>
 #include <QTimer>
 #include <QThread>
@@ -252,6 +253,8 @@ private:
     void webRegister(const QString &phone, const QString &password, const QString &name,
                      int icon, const QByteArray &avatar, bool avatarChanged);
     void webJoinRoom(const QString &selectedId = {});
+    void webMediaParticipantJoined(int id, const QString &name = {});
+    void webMediaParticipantLeft(int id);
     void removeWebParticipant(int id);
     bool m_useWebRtc = true;
     QString m_gatewayUrl = QStringLiteral("https://video.onnotify.top");
@@ -260,6 +263,8 @@ private:
     RtcSession *m_rtc = nullptr;
     std::unique_ptr<RoomAudio> m_roomAudio;
     QString m_webRoomName;
+    QSet<int> m_webMemberIds;
+    QSet<int> m_webMediaIds;
     struct WebRegistration {
         QString phone, password, name;
         int icon;
@@ -368,7 +373,7 @@ private:
     RoomRequest                     m_roomRequest;
     int                             m_pendingRoomId;
 
-    void updateLatencyDisplay(int latencyMs);
+    void updateLatencyDisplay(int latencyMs, int sentMs = -1);
     QElapsedTimer m_mediaLatencyClock;
     void resetDesktopShareStats();
     void drainPendingDesktopFrame();

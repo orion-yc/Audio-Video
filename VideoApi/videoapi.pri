@@ -1,6 +1,7 @@
 !use_client_core:HEADERS += \
     $$PWD/../include/VideoApi/remote_video_frames.h \
     $$PWD/../include/VideoApi/desktop_rate_control.h \
+    $$PWD/../include/VideoApi/desktop_frame.h \
     $$PWD/../include/VideoApi/desk_read.h \
     $$PWD/../include/VideoApi/dxgi_desktop_capture.h \
     $$PWD/../include/VideoApi/h264codec.h \

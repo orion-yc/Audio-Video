@@ -50,7 +50,7 @@ public slots:
 public slots:
     void slot_setInfo(QString name, int iconid);
     void slot_setAvatarImage(const QImage &avatar);
-    void slot_setLatency(int latencyMs, const QString &source = {});
+    void slot_setLatency(int latencyMs, const QString &source = {}, int sentMs = -1);
 private:
     void showEvent(QShowEvent *event) override;
     void toggleRoomDirectory(bool show);

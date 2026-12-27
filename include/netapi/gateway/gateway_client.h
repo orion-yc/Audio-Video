@@ -3,6 +3,7 @@
 #include <QNetworkAccessManager>
 #include <QJsonObject>
 #include <QList>
+#include <QMap>
 #include <QUrl>
 #include <QTimer>
 #include <QWebSocket>
@@ -38,6 +39,7 @@ public:
     void cancelRoomList();
     void createRoom();
     void joinRoom(const QString &id);
+    void refreshRoomMembers();
     void cancelRoomRequest();
     void leaveRoom();
     bool leavePending() const { return m_leaveReply != nullptr; }
@@ -53,12 +55,13 @@ signals:
     void avatarSaved();
     void roomsReceived(QList<RoomSummary> rooms, QString nextCursor);
     void roomJoined(QString id, QString liveKitToken);
+    void roomMembersReceived(QString roomId, QMap<int, QString> members);
     void roomLeft();
     void chatReceived(qint64 sender, QString message);
     void chatSent(QString message);
     void failed(QString operation, QString message);
     void sessionExpired();
-    void latencyMeasured(int ms);
+    void latencyMeasured(int ms, int sentMs);
     void requestDiagnostic(QVariantMap fields);
 private:
     using Result = std::function<void(int, QByteArray)>;
@@ -69,6 +72,7 @@ private:
     QWebSocket *m_chat = nullptr;
     QTimer m_chatRetry;
     QNetworkReply *m_roomReply = nullptr;
+    QNetworkReply *m_membersReply = nullptr;
     QNetworkReply *m_leaveReply = nullptr;
     quint64 m_roomGeneration = 0;
     QNetworkReply *m_roomListReply = nullptr;

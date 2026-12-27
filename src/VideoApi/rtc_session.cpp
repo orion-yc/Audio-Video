@@ -321,6 +321,9 @@ struct RtcSession::Impl : livekit::RoomDelegate {
             if(owner->m_generation.load()!=g){cleanup();return;}
             DiagnosticLogger::instance().logEvent(QStringLiteral("livekit_connect_succeeded"),
                                                   {{QStringLiteral("elapsed_ms"), phaseTimer.elapsed()}});
+            // Existing participants are already available. Publishing our own
+            // microphone can take seconds and must not delay their tiles.
+            publishParticipants();
             phase = "audio_publish";
             phaseTimer.restart();
             DiagnosticLogger::instance().logEvent(QStringLiteral("livekit_audio_track_publish_started"),
@@ -334,7 +337,6 @@ struct RtcSession::Impl : livekit::RoomDelegate {
             }, Qt::QueuedConnection);
             DiagnosticLogger::instance().logEvent(QStringLiteral("livekit_audio_track_publish_succeeded"),
                                                   {{QStringLiteral("elapsed_ms"), phaseTimer.elapsed()}});
-            for(const auto &weak:room->remoteParticipants())if(auto p=weak.lock())participant(p.get());
             feedback->start();
             starting = false;
             post([](RtcSession *o){o->setState(State::Connected,QStringLiteral("音视频已连接"));});
@@ -359,6 +361,14 @@ struct RtcSession::Impl : livekit::RoomDelegate {
             }
         }
     }
+    void publishParticipants() {
+        QMap<QString, QString> current;
+        for (const auto &weak : room->remoteParticipants()) {
+            if (auto p = weak.lock())
+                current.insert(QString::fromStdString(p->identity()), QString::fromStdString(p->name()));
+        }
+        post([current](RtcSession *o) { Q_EMIT o->SIG_participantsSnapshot(current); });
+    }
     void participant(livekit::RemoteParticipant *p) {
         if(!p)return;
         const QString id=QString::fromStdString(p->identity()),name=QString::fromStdString(p->name());
@@ -373,6 +383,7 @@ struct RtcSession::Impl : livekit::RoomDelegate {
     }
     void onTrackSubscribed(livekit::Room &r,const livekit::TrackSubscribedEvent &e) override {
         if(!e.participant||!e.track)return;
+        participant(e.participant);
         const std::string id=e.participant->identity(),name=e.track->name();
         const QString qid=QString::fromStdString(id);
         if(e.track->kind()==livekit::TrackKind::KIND_VIDEO) {
@@ -430,6 +441,12 @@ struct RtcSession::Impl : livekit::RoomDelegate {
     }
     void onReconnected(livekit::Room&,const livekit::ReconnectedEvent&) override {
         DiagnosticLogger::instance().logEvent(QStringLiteral("livekit_reconnected"));
+        // Read the room on its worker, outside the SDK's delegate callback.
+        const quint64 session = generation.load();
+        QMetaObject::invokeMethod(worker, [this, session] {
+            if (room && session == generation.load() && session == owner->m_generation.load())
+                publishParticipants();
+        }, Qt::QueuedConnection);
         if (!starting) post([](RtcSession *o){o->setState(State::Connected,QStringLiteral("音视频连接已恢复"));Q_EMIT o->SIG_keyframeRequested();});
     }
     void onDisconnected(livekit::Room&,const livekit::DisconnectedEvent&) override {
