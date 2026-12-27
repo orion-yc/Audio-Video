@@ -10,7 +10,7 @@
 #include <QNetworkProxy>
 
 namespace {
-constexpr qint64 maxRoomListBytes = 64 * 1024;
+constexpr qint64 maxRoomDataBytes = 64 * 1024;
 
 QString userAgent() {
     const QString version = QCoreApplication::applicationVersion();
@@ -49,6 +49,20 @@ bool parseRoomList(const QByteArray &data, const QString &cursor,
     nextCursor = page.value("next_cursor").toString();
     return nextCursor.isEmpty() || (!rooms.isEmpty() && nextCursor == previous);
 }
+bool parseMembers(const QByteArray &data, int self, QMap<int, QString> &members) {
+    const auto rows = QJsonDocument::fromJson(data).array();
+    if (rows.isEmpty() || rows.size() > 64) return false;
+    for (const auto &row : rows) {
+        // The gateway serializes room.Participant with Go's exported field names.
+        const auto entry = row.toObject();
+        const int id = entry.value("ID").toInt();
+        if (id <= 0 || members.contains(id) || !entry.value("Name").isString()
+                || entry.value("Identity").toString() != QStringLiteral("user-%1").arg(id))
+            return false;
+        members.insert(id, entry.value("Name").toString().trimmed());
+    }
+    return members.contains(self);
+}
 }
 GatewayClient::GatewayClient(QObject *parent) : QObject(parent), m_http(this), m_healthHttp(this) {
     m_chatRetry.setSingleShot(true);m_chatRetry.setInterval(1500);
@@ -74,31 +88,32 @@ void GatewayClient::request(const QByteArray &method, const QString &path, const
     req.setHeader(QNetworkRequest::UserAgentHeader, userAgent());
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     const int timeoutMs = operation == "health" ? 4000 : operation == "rooms" ? 12000
+                        : operation == "members" ? 8000
                         : operation == "login" ? 8000 : 15000;
     req.setTransferTimeout(timeoutMs);
     if (authorized) req.setRawHeader("Authorization", "Bearer " + m_token);
     const quint64 epoch = m_epoch;
     auto clock = QSharedPointer<QElapsedTimer>::create(); clock->start();
-    // Keep the authenticated API connection warm between lobby actions.
-    // Login probes and probes during other requests stay isolated.
-    const bool idleProbe = operation == "health" && authenticated() && m_requests.isEmpty();
-    auto &http = operation == "health" && !idleProbe ? m_healthHttp : m_http;
-    if (operation == "health" || operation == "rooms") req.setPriority(QNetworkRequest::LowPriority);
+    // Reuse the same probe connection even while the room directory is loading.
+    auto &http = operation == "health" ? m_healthHttp : m_http;
+    if (operation == "health" || operation == "rooms" || operation == "members")
+        req.setPriority(QNetworkRequest::LowPriority);
     if (operation == "room") req.setPriority(QNetworkRequest::HighPriority);
     const quint64 roomGeneration = m_roomGeneration;
     const quint64 listGeneration = m_roomListGeneration;
     const int proxyType = static_cast<int>(http.proxy().type());
-    QNetworkReply *reply = http.sendCustomRequest(req, method, body);
+    QNetworkReply *reply = method == "GET" ? http.get(req) : http.sendCustomRequest(req, method, body);
     m_requests.insert(reply);
     if (operation == "room") m_roomReply = reply;
     if (operation == "leave") m_leaveReply = reply;
-    if (operation == "rooms") {
-        m_roomListReply = reply;
-        // The directory is polled. Bound the reply before allocating the JSON document.
-        reply->setReadBufferSize(maxRoomListBytes + 1);
+    if (operation == "rooms") m_roomListReply = reply;
+    if (operation == "members") m_membersReply = reply;
+    if (operation == "rooms" || operation == "members") {
+        // Bound polled responses before allocating the JSON document.
+        reply->setReadBufferSize(maxRoomDataBytes + 1);
         connect(reply, &QNetworkReply::readyRead, reply, [reply] {
-            if (reply->bytesAvailable() > maxRoomListBytes) {
-                reply->setProperty("roomListTooLarge", true);
+            if (reply->bytesAvailable() > maxRoomDataBytes) {
+                reply->setProperty("roomDataTooLarge", true);
                 reply->abort();
             }
         });
@@ -127,10 +142,12 @@ void GatewayClient::request(const QByteArray &method, const QString &path, const
         deadline->stop();
         m_requests.remove(reply);
         if (reply == m_roomReply) m_roomReply = nullptr;
+        if (reply == m_membersReply) m_membersReply = nullptr;
         if (reply == m_leaveReply) m_leaveReply = nullptr;
         if (reply == m_roomListReply) m_roomListReply = nullptr;
         const auto cancelled = [&] {
-            return epoch != m_epoch || (operation == "room" && roomGeneration != m_roomGeneration)
+            return epoch != m_epoch || ((operation == "room" || operation == "members")
+                                        && roomGeneration != m_roomGeneration)
                     || (operation == "rooms" && listGeneration != m_roomListGeneration);
         };
         if (operation == "health") m_healthPending = false;
@@ -149,7 +166,8 @@ void GatewayClient::request(const QByteArray &method, const QString &path, const
         fields.insert("operation", operation);
         fields.insert("host", reply->url().host());
         fields.insert("port", reply->url().port(reply->url().scheme() == "https" ? 443 : 80));
-        fields.insert("elapsed_ms", clock->elapsed());
+        const int elapsedMs = static_cast<int>(clock->elapsed());
+        fields.insert("elapsed_ms", elapsedMs);
         fields.insert("http_status", status);
         fields.insert("network_error", static_cast<int>(error));
         fields.insert("timed_out", timedOut);
@@ -161,8 +179,8 @@ void GatewayClient::request(const QByteArray &method, const QString &path, const
         Q_EMIT requestDiagnostic(fields);
         reply->deleteLater();
         if (cancelled()) return;
-        if (operation == "health")
-            Q_EMIT latencyMeasured(success ? static_cast<int>(clock->elapsed()) : -2);
+        if (operation == "health" || operation == "members")
+            Q_EMIT latencyMeasured(success ? elapsedMs : -2, fields.value("request_sent_ms", -1).toInt());
         // Only login is safe to retry here. Never replay registration or room/profile mutations.
         if (operation == "login" && attempt == 0 && transient) {
             m_http.clearConnectionCache();
@@ -174,9 +192,10 @@ void GatewayClient::request(const QByteArray &method, const QString &path, const
         }
         if (status == 401 && authorized && authenticated()) { logout(); Q_EMIT sessionExpired(); return; }
         if (status == 404 && operation == "avatar-fetch") { done(status, {}); return; }
-        if (operation == "rooms" && (reply->property("roomListTooLarge").toBool()
-                                    || data.size() > maxRoomListBytes)) {
-            Q_EMIT failed(operation, QStringLiteral("房间列表数据过大，请稍后刷新。"));
+        if ((operation == "rooms" || operation == "members")
+                && (reply->property("roomDataTooLarge").toBool() || data.size() > maxRoomDataBytes)) {
+            Q_EMIT failed(operation, operation == "rooms" ? QStringLiteral("房间列表数据过大，请稍后刷新。")
+                                                        : QStringLiteral("房间成员数据过大。"));
             return;
         }
         if (status < 200 || status >= 300 || error != QNetworkReply::NoError) {
@@ -281,10 +300,23 @@ void GatewayClient::joinRoom(const QString &id) {
         m_room=id; openChat(); Q_EMIT roomJoined(id,token);
     });
 }
+void GatewayClient::refreshRoomMembers() {
+    if (m_membersReply || m_room.isEmpty() || !authenticated()) return;
+    const QString id = m_room;
+    request("GET", roomPath(id) + "/members", {}, "members", [this, id](int, const QByteArray &data) {
+        QMap<int, QString> members;
+        if (!parseMembers(data, static_cast<int>(m_userId), members)) {
+            Q_EMIT failed("members", QStringLiteral("网关返回的房间成员数据无效。"));
+            return;
+        }
+        Q_EMIT roomMembersReceived(id, members);
+    });
+}
 void GatewayClient::cancelRoomRequest() {
     // abort() can synchronously emit finished(), so invalidate the request first.
     ++m_roomGeneration;
     if (m_roomReply) m_roomReply->abort();
+    if (m_membersReply) m_membersReply->abort();
 }
 void GatewayClient::leaveRoom() {
     const QString id=m_room; m_room.clear();

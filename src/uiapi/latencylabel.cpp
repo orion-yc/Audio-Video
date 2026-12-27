@@ -19,15 +19,23 @@ void LatencyLabel::mouseReleaseEvent(QMouseEvent *event)
     QLabel::mouseReleaseEvent(event);
 }
 
-void LatencyLabel::setLatency(int latencyMs, const QString &source)
+void LatencyLabel::setLatency(int latencyMs, const QString &source, int sentMs)
 {
     const QString label = source == "gateway" ? QStringLiteral("网关")
                         : source == "media" ? QStringLiteral("媒体") : QStringLiteral("延迟");
-    setToolTip((source == "gateway"
-        ? QStringLiteral("网关 HTTP 请求总耗时，包含连接、TLS 和服务响应，不代表音视频 RTT。")
-        : source == "media" ? QStringLiteral("LiveKit 音视频连接的往返时间 RTT，取发布与接收连接较高值。")
-        : QStringLiteral("每 5 秒测量到会议服务器的 TCP 连接耗时。"))
-        + QStringLiteral(" 会议中点击可查看网络质量和共享状态；失败或无样本时不显示旧数值。"));
+    if (source == "gateway") {
+        QString detail = QStringLiteral("网关 HTTP 请求总耗时，与会议音视频延迟分开测量。");
+        if (sentMs >= 0 && sentMs <= latencyMs) {
+            detail += QStringLiteral("\n发送前（含排队、解析和建连） %1 ms"
+                                     "\n发出至完成（含网络往返和服务处理） %2 ms")
+                    .arg(sentMs).arg(latencyMs - sentMs);
+        }
+        setToolTip(detail);
+    } else {
+        setToolTip((source == "media" ? QStringLiteral("LiveKit 音视频往返时间，取发布与接收连接较高值。")
+                                     : QStringLiteral("每 5 秒测量到会议服务器的 TCP 连接耗时。"))
+                   + QStringLiteral(" 会议中点击可查看网络质量和共享状态。"));
+    }
     QString foreground;
     QString background;
     QString border;

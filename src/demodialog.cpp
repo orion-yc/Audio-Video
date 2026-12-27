@@ -45,12 +45,18 @@ demoDialog::demoDialog(QWidget *parent)
     ui->setupUi(this);
 
     setWindowTitle("Audio-Video");
+    // The dialog owns its height. A queued layout request from the visible
+    // directory must not reinstate its minimum after the directory closes.
+    ui->verticalLayout->setSizeConstraint(QLayout::SetNoConstraint);
     setMinimumWidth(480);
     resize(540, compactHeight);
 
     ui->wdg_title->setFixedHeight(52);
     ui->wdg_user->setFixedHeight(96);
     ui->wdg_room->setFixedHeight(158);
+    // During a native resize any extra space belongs below the action row.
+    ui->verticalLayout_2->setStretch(3, 1);
+    ui->verticalLayout_2->addStretch(0);
     ui->horizontalLayout->setContentsMargins(14, 8, 8, 8);
     ui->horizontalLayout_2->setContentsMargins(22, 16, 22, 16);
     ui->horizontalLayout_2->setSpacing(12);
@@ -106,6 +112,7 @@ void demoDialog::toggleRoomDirectory(bool show)
     setSizeGripEnabled(show);
     if (!show) {
         setFixedHeight(compactHeight);
+        resize(width(), compactHeight);
         return;
     }
     setMaximumHeight(QWIDGETSIZE_MAX);
@@ -116,9 +123,9 @@ void demoDialog::toggleRoomDirectory(bool show)
         move(x(), qMax(available.top(), available.bottom() - height() + 1));
 }
 
-void demoDialog::slot_setLatency(int latencyMs, const QString &source)
+void demoDialog::slot_setLatency(int latencyMs, const QString &source, int sentMs)
 {
-    m_latencyLabel->setLatency(latencyMs, source);
+    m_latencyLabel->setLatency(latencyMs, source, sentMs);
 }
 
 demoDialog::~demoDialog()

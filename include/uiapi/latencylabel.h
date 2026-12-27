@@ -11,7 +11,7 @@ class LatencyLabel : public QLabel
 public:
     explicit LatencyLabel(QWidget *parent = nullptr);
 
-    void setLatency(int latencyMs, const QString &source = {});
+    void setLatency(int latencyMs, const QString &source = {}, int sentMs = -1);
 
 signals:
     void clicked();

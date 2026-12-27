@@ -489,7 +489,11 @@ void CKernal::slot_destroy()
 void CKernal::slot_measureLatency()
 {
     if (m_useWebRtc) {
-        if (m_gateway && !m_loginPending) m_gateway->ping();
+        if (m_gateway && !m_loginPending) {
+            // In a meeting the roster request doubles as the gateway probe.
+            if (m_roomid) m_gateway->refreshRoomMembers();
+            else m_gateway->ping();
+        }
         if (m_roomid && (!m_mediaLatencyClock.isValid() || m_mediaLatencyClock.elapsed() > 5000))
             m_roomDialog->slot_setLatency(-1, "media");
         return;
@@ -549,13 +553,13 @@ void CKernal::slot_latencyTimeout()
     updateLatencyDisplay(-2);
 }
 
-void CKernal::updateLatencyDisplay(int latencyMs)
+void CKernal::updateLatencyDisplay(int latencyMs, int sentMs)
 {
     if (m_loginDialog) {
-        m_loginDialog->slot_setLatency(latencyMs, m_useWebRtc ? "gateway" : "");
+        m_loginDialog->slot_setLatency(latencyMs, m_useWebRtc ? "gateway" : "", sentMs);
     }
     if (m_demoDialog) {
-        m_demoDialog->slot_setLatency(latencyMs, m_useWebRtc ? "gateway" : "");
+        m_demoDialog->slot_setLatency(latencyMs, m_useWebRtc ? "gateway" : "", sentMs);
     }
     if (m_roomDialog && (!m_useWebRtc || !m_roomid)) {
         m_roomDialog->slot_setLatency(latencyMs);
@@ -1257,6 +1261,8 @@ void CKernal::slot_quitRoom()
         m_rtc->stop();
         m_roomAudio->stop();
         m_webRoomName.clear();
+        m_webMemberIds.clear();
+        m_webMediaIds.clear();
         m_webTargetBitrate = 0;
         m_webBitrateClock.invalidate();
         m_webKeyframeClock.invalidate();
@@ -1548,7 +1554,7 @@ void CKernal::ensureRemoteParticipant(int userId, const QString &name)
 
     const auto existing = m_mapIDToUserShow.find(userId);
     if (existing != m_mapIDToUserShow.end()) {
-        if (!name.isEmpty()) {
+        if (!name.isEmpty() && existing->second->m_name != name) {
             existing->second->slot_setInfo(userId, name);
         }
     } else {
@@ -1560,9 +1566,7 @@ void CKernal::ensureRemoteParticipant(int userId, const QString &name)
         m_roomDialog->slot_addUser(user);
         requestAvatar(userId);
         if (m_useWebRtc) {
-            m_roomAudio->mixer.add(userId);
-            user->setToolTip(QStringLiteral("右键调整此成员的播放音量"));
-            user->setContextMenuPolicy(Qt::CustomContextMenu);
+            user->setMediaPending(!m_webMediaIds.contains(userId));
             connect(user, &QWidget::customContextMenuRequested, this, [this, user, userId](QPoint pos) {
                 auto *menu = new QMenu(user);
                 menu->setAttribute(Qt::WA_DeleteOnClose);

@@ -111,6 +111,29 @@ int main(int argc, char **argv) {
     waitMs(350);
     check(gateway.authenticated() && gateway.roomId() == "fresh" && failures == 0 && rooms == 1,
           "cancelled room request cannot expire session or interfere with next room");
+    int memberRequests = 0, snapshots = 0;
+    const QByteArray roster = R"([{"ID":7,"Identity":"user-7","Name":"Test"},{"ID":12,"Identity":"user-12","Name":"Guest"}])";
+    QObject::connect(&gateway, &GatewayClient::roomMembersReceived, &app,
+                     [&](const QString &id, const QMap<int, QString> &members) {
+        ++snapshots;
+        check(id == "fresh" && members.size() == 2 && members.value(12) == "Guest",
+              "member list contains both accounts before any LiveKit events");
+    });
+    handler = [&](QTcpSocket *s, const QByteArray &path) {
+        if (path != "/v1/rooms/fresh/members") { respond(s, 404, "{}"); return; }
+        ++memberRequests;
+        const auto bytes = s->property("request").toByteArray();
+        check(bytes.startsWith("GET ") && bytes.toLower().contains("authorization: bearer test-session-secret"),
+              "room members use authenticated GET for the joined room");
+        if (memberRequests == 1) respond(s, 200, roster);
+        else QTimer::singleShot(150, s, [s] { respond(s, 401, "{}"); });
+    };
+    gateway.refreshRoomMembers();
+    gateway.refreshRoomMembers();
+    check(waitFor([&] { return snapshots == 1; }) && memberRequests == 1,
+          "concurrent room member refreshes share one request");
+    gateway.refreshRoomMembers();
+    check(waitFor([&] { return memberRequests == 2; }), "member refresh in flight before leave");
     int leaves = 0;
     QObject::connect(&gateway, &GatewayClient::roomLeft, &app, [&] { ++leaves; });
     handler = [&](QTcpSocket *s, const QByteArray &path) {
@@ -122,6 +145,10 @@ int main(int argc, char **argv) {
     gateway.leaveRoom();
     check(gateway.leavePending() && gateway.roomId().isEmpty(), "pending leave survives clearing local room");
     check(waitFor([&] { return leaves == 1; }) && !gateway.leavePending(), "gateway confirms leave before exit");
+    gateway.refreshRoomMembers();
+    waitMs(180);
+    check(snapshots == 1 && failures == 0 && gateway.authenticated() && memberRequests == 2,
+          "leaving cancels an old member response before it can expire the session");
     gateway.logout();
 
     int before = logins;
@@ -147,12 +174,13 @@ int main(int argc, char **argv) {
     check(logins == before + 1 && failures == 2, "logout cancels a scheduled login retry");
 
     handler = [&](QTcpSocket *s, const QByteArray &) { respond(s, 520, "{}"); };
+    int initialLatency = latency.size();
     gateway.ping();
-    check(waitFor([&] { return !latency.isEmpty(); }) && latency.last() == -2,
+    check(waitFor([&] { return latency.size() > initialLatency; }) && latency.last() == -2,
           "failed health request is unavailable, never a numeric latency");
 
     int initialHealth = healthRequests;
-    int initialLatency = latency.size();
+    initialLatency = latency.size();
     handler = [&](QTcpSocket *s, const QByteArray &) {
         // Continual bytes avoid Qt's inactivity timeout; the absolute deadline must still fire.
         s->write("HTTP/1.1 200 OK\r\nContent-Length: 10000\r\n\r\n");
@@ -298,6 +326,27 @@ int main(int argc, char **argv) {
     check(waitFor([&] { return gateway.authenticated(); }), "new account signed in");
     waitMs(250);
     check(pages == 3 && failures == initialFailure, "logout discards the previous account's directory");
+    handler = [&](QTcpSocket *s, const QByteArray &path) {
+        if (path == "/v1/rooms") respond(s, 201, R"({"room_id":"created","token":"media-token"})");
+        else respond(s, 404, "{}");
+    };
+    gateway.createRoom();
+    check(waitFor([&] { return gateway.roomId() == "created"; }), "created room ready for member validation");
+    auto rejectMembers = [&](const QByteArray &body, const char *label) {
+        handler = [body](QTcpSocket *s, const QByteArray &path) {
+            if (path == "/v1/rooms/created/members") respond(s, 200, body);
+            else respond(s, 404, "{}");
+        };
+        gateway.refreshRoomMembers();
+        ++initialFailure;
+        check(waitFor([&] { return failures == initialFailure; }) && lastOperation == "members"
+              && snapshots == 1 && gateway.authenticated(), label);
+    };
+    rejectMembers("[]", "empty roster cannot erase members");
+    rejectMembers(R"([{"ID":12,"Identity":"user-12","Name":"Guest"}])", "roster must include the current account");
+    rejectMembers(QByteArray(roster).replace("user-12", "user-17"), "reject a mismatched member identity");
+    rejectMembers(QByteArray(roster).replace("12", "7"), "reject duplicate member IDs");
+    rejectMembers(QByteArray(70000, ' ') + roster, "bound the member response size");
     handler = [&](QTcpSocket *s, const QByteArray &) { respond(s, 401, "{}"); };
     gateway.listRooms();
     check(waitFor([&] { return expired == 1; }) && !gateway.authenticated(),
