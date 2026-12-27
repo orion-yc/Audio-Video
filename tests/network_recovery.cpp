@@ -44,6 +44,7 @@
 #include "rtc_session.h"
 #include "release_update_checks.h"
 #include "remote_video_checks.h"
+#include "desktop_frame_checks.h"
 #include "track_publication_state.h"
 
 struct NetworkRecoveryTest {
@@ -87,6 +88,7 @@ int NetworkRecoveryTest::run(int argc, char **argv)
 
     checkReleaseUpdates(check);
     checkRemoteVideo(check);
+    checkDesktopFrame(check);
 
     DesktopRateControl rate;
     constexpr int ceiling = 8000000;

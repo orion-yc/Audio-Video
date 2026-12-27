@@ -217,6 +217,13 @@ WebRTC 联调工程位于 `tests\webrtc_integration.pro`，脚本为 `tests\run-
 </details>
 
 <details>
+<summary>共享桌面时本机预览是黑屏，只看得到鼠标</summary>
+
+先确认“屏幕”选中的是要共享的显示器。客户端会在叠加鼠标前处理桌面像素的透明度。若 DXGI 尚未提供完整画面，客户端会临时使用同一显示器的 Qt 截屏。首次采集得到全黑画面时，可在诊断日志中查找 `dxgi_black_first_frame` 和 `desktop_capture_backend`，确认是否已切换到备用采集。受保护的视频内容仍可能被系统遮挡。
+
+</details>
+
+<details>
 <summary>桌面共享卡顿或文字不清晰</summary>
 
 先点击会议左上角的延迟标签，比较采集、编码、入队、实际发送和丢帧数据，再查看 `%APPDATA%\Audio-Video\diagnostics` 中的 RTT、丢包、抖动、实际码率和各阶段 P95。高分辨率共享同时受 GPU、CPU、上行带宽和接收端解码能力影响。

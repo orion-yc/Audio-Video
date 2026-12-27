@@ -1,4 +1,5 @@
 #include "dxgi_desktop_capture.h"
+#include "desktop_frame.h"
 
 #ifdef Q_OS_WIN
 
@@ -7,7 +8,6 @@
 
 #include <windows.h>
 
-#include <cstring>
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
@@ -204,33 +204,8 @@ bool DxgiDesktopCapture::ensureStagingTexture(const D3D11_TEXTURE2D_DESC &source
     }
     m_size = QSize(static_cast<int>(sourceDescription.Width),
                    static_cast<int>(sourceDescription.Height));
-    m_lastImage = QImage(m_size, QImage::Format_ARGB32);
+    m_lastImage = QImage(m_size, QImage::Format_RGB32);
     return !m_lastImage.isNull();
-}
-
-bool DxgiDesktopCapture::copyMappedFrame(const DXGI_OUTDUPL_FRAME_INFO &frameInfo,
-                                         const D3D11_MAPPED_SUBRESOURCE &mapped,
-                                         const QSize &size,
-                                         const std::vector<RECT> &dirtyRects)
-{
-    Q_UNUSED(frameInfo);
-    if (m_lastImage.isNull()) {
-        return false;
-    }
-
-    const auto *source = static_cast<const uchar *>(mapped.pData);
-    for (const RECT &dirty : dirtyRects) {
-        const QRect bounds = QRect(dirty.left, dirty.top,
-                                   dirty.right - dirty.left, dirty.bottom - dirty.top)
-                                 .intersected(QRect(QPoint(), size));
-        for (int y = bounds.top(); y <= bounds.bottom(); ++y) {
-            auto *destination = m_lastImage.scanLine(y) + bounds.left() * 4;
-            const auto *row = source + static_cast<size_t>(y) * mapped.RowPitch
-                    + static_cast<size_t>(bounds.left()) * 4;
-            memcpy(destination, row, static_cast<size_t>(bounds.width()) * 4);
-        }
-    }
-    return true;
 }
 
 bool DxgiDesktopCapture::capture(const QString &outputName, const QRect &screenGeometry, QImage *image,
@@ -267,8 +242,11 @@ bool DxgiDesktopCapture::capture(const QString &outputName, const QRect &screenG
         return false;
     }
 
-    if (frameInfo.LastPresentTime.QuadPart == 0 && !m_lastImage.isNull()) {
+    if (frameInfo.LastPresentTime.QuadPart == 0) {
+        // Pointer-only updates cannot initialize the desktop. Use the selected
+        // QScreen until DXGI supplies its first desktop image.
         m_duplication->ReleaseFrame();
+        if (m_lastImage.isNull()) return false;
         *image = m_lastImage;
         if (timing) timing->captureUs = totalTimer.nsecsElapsed() / 1000;
         return true;
@@ -277,11 +255,12 @@ bool DxgiDesktopCapture::capture(const QString &outputName, const QRect &screenG
     ComPtr<ID3D11Texture2D> source;
     D3D11_TEXTURE2D_DESC sourceDescription = {};
     bool copied = false;
+    bool firstDesktop = false;
     if (SUCCEEDED(resource.As(&source))) {
         source->GetDesc(&sourceDescription);
         const QSize frameSize(static_cast<int>(sourceDescription.Width),
                               static_cast<int>(sourceDescription.Height));
-        const bool haveBase = m_staging && !m_lastImage.isNull() && frameSize == m_size;
+        firstDesktop = !m_staging || m_lastImage.isNull() || frameSize != m_size;
         if (ensureStagingTexture(sourceDescription)) {
             // The acquired texture already contains the final pixels, including
             // moved windows. Copy their destinations along with dirty regions.
@@ -289,7 +268,7 @@ bool DxgiDesktopCapture::capture(const QString &outputName, const QRect &screenG
             constexpr UINT maxRegions = 64;
             std::vector<RECT> dirtyRects;
             const UINT metadata = frameInfo.TotalMetadataBufferSize;
-            if (haveBase && metadata && metadata <= maxRegions * sizeof(DXGI_OUTDUPL_MOVE_RECT)) {
+            if (!firstDesktop && metadata && metadata <= maxRegions * sizeof(DXGI_OUTDUPL_MOVE_RECT)) {
                 RECT dirty[maxRegions];
                 DXGI_OUTDUPL_MOVE_RECT moves[maxRegions];
                 UINT dirtyBytes = 0, moveBytes = 0;
@@ -321,10 +300,15 @@ bool DxgiDesktopCapture::capture(const QString &outputName, const QRect &screenG
             gpuTimer.start();
             D3D11_MAPPED_SUBRESOURCE mapped = {};
             if (SUCCEEDED(m_context->Map(m_staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
-                copied = copyMappedFrame(frameInfo, mapped,
-                                         QSize(static_cast<int>(sourceDescription.Width),
-                                               static_cast<int>(sourceDescription.Height)),
-                                         dirtyRects);
+                copied = true;
+                for (const RECT &r : dirtyRects) {
+                    const QRect area(r.left, r.top, r.right - r.left, r.bottom - r.top);
+                    if (!DesktopFrame::copyBgraRegion(m_lastImage, static_cast<const uchar *>(mapped.pData),
+                                                      mapped.RowPitch, area)) {
+                        copied = false;
+                        break;
+                    }
+                }
                 m_context->Unmap(m_staging.Get(), 0);
                 if (timing) timing->gpuToCpuUs = gpuTimer.nsecsElapsed() / 1000;
             }
@@ -335,6 +319,14 @@ bool DxgiDesktopCapture::capture(const QString &outputName, const QRect &screenG
         // Subsequent metadata only describes changes since this acquisition.
         m_lastImage = QImage();
         m_staging.Reset();
+        return false;
+    }
+    if (firstDesktop && !frameInfo.ProtectedContentMaskedOut && DesktopFrame::isBlack(m_lastImage)) {
+        // An empty first surface can otherwise be reused on every pointer move.
+        // Back off via the existing initialization cooldown, on this monitor only.
+        logDxgi(QStringLiteral("dxgi_black_first_frame"), {{QStringLiteral("screen"), outputName}});
+        reset();
+        m_initFailure.start();
         return false;
     }
     *image = m_lastImage;

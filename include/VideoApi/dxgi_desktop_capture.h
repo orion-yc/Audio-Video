@@ -5,7 +5,6 @@
 #include <QImage>
 #include <QRect>
 #include <QString>
-#include <vector>
 
 #include "diagnostics.h"
 
@@ -29,9 +28,6 @@ private:
 #ifdef Q_OS_WIN
     bool initialize(const QString &outputName, const QRect &screenGeometry);
     bool ensureStagingTexture(const D3D11_TEXTURE2D_DESC &sourceDescription);
-    bool copyMappedFrame(const DXGI_OUTDUPL_FRAME_INFO &frameInfo,
-                         const D3D11_MAPPED_SUBRESOURCE &mapped,
-                         const QSize &size, const std::vector<RECT> &dirtyRects);
 
     Microsoft::WRL::ComPtr<ID3D11Device> m_device;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> m_context;
