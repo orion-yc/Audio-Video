@@ -38,7 +38,7 @@
        <item>
         <widget class="QComboBox" name="cbx_icon">
          <property name="minimumSize"><size><width>154</width><height>62</height></size></property>
-         <property name="toolTip"><string>选择内置头像</string></property>
+         <property name="toolTip"><string>选择内置头像或使用已上传的头像，保存后生效</string></property>
          <property name="iconSize"><size><width>48</width><height>48</height></size></property>
          <property name="maxVisibleItems"><number>6</number></property>
         </widget>

@@ -34,24 +34,23 @@ private slots:
 
     void on_pb_uploadAvatar_clicked();
 
-    void on_cbx_icon_currentIndexChanged(int index);
 public slots:
     void slot_setInfo(int iconid, QString name, QString feeling = "比较懒，什么也没写");
     void slot_setAvatarImage(const QImage &avatar);
 
 private:
     QByteArray encodeAvatar(const QImage &avatar) const;
-    void setCustomAvatar(const QImage &avatar, bool changed);
+    void showEvent(QShowEvent *event) override;
+    void resetDraft();
+    bool hasAvatarDraft() const;
+    void refreshAvatarPicker(bool keepSelection);
 
     Ui::SetUserDialog *ui;
     ReleaseUpdater *m_updates;
 
     int m_iconid;
-    int m_uploadedAvatarIndex;
-    bool m_hasCustomAvatar;
-    bool m_avatarChanged;
-    bool m_blockAvatarSelection;
-    QByteArray m_avatarData;
+    QImage m_savedAvatar;
+    QByteArray m_newAvatarData;
     QString m_name;
     QString m_feeling;
 };

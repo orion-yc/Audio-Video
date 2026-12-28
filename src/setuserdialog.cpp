@@ -10,6 +10,7 @@
 #include <QImageReader>
 #include <QMessageBox>
 #include <QPixmap>
+#include <QShowEvent>
 
 namespace {
 constexpr int kBuiltInAvatarCount = 36;
@@ -19,11 +20,7 @@ constexpr int kAvatarEdge = 256;
 SetUserDialog::SetUserDialog(QWidget *parent) :
     QDialog(parent),
     ui(new Ui::SetUserDialog),
-    m_iconid(0),
-    m_uploadedAvatarIndex(-1),
-    m_hasCustomAvatar(false),
-    m_avatarChanged(false),
-    m_blockAvatarSelection(false)
+    m_iconid(0)
 {
     ui->setupUi(this);
 
@@ -49,14 +46,26 @@ SetUserDialog::~SetUserDialog()
 void SetUserDialog::beginUserSession(int iconid, const QString &name)
 {
     // Settings can open before the new account's profile request completes.
-    m_blockAvatarSelection = true;
-    if (m_uploadedAvatarIndex >= 0) ui->cbx_icon->removeItem(m_uploadedAvatarIndex);
-    m_uploadedAvatarIndex = -1;
-    m_avatarData.clear();
-    m_avatarChanged = false;
-    m_hasCustomAvatar = false;
-    m_blockAvatarSelection = false;
-    slot_setInfo(iconid, name, {});
+    m_iconid = qBound(0, iconid, kBuiltInAvatarCount - 1);
+    m_name = name;
+    m_feeling.clear();
+    m_savedAvatar = {};
+    resetDraft();
+}
+
+void SetUserDialog::showEvent(QShowEvent *event)
+{
+    // Reopen on the last confirmed profile, even after cancelling a selection.
+    if (!event->spontaneous()) resetDraft();
+    QDialog::showEvent(event);
+}
+
+void SetUserDialog::resetDraft()
+{
+    m_newAvatarData.clear();
+    refreshAvatarPicker(false);
+    ui->le_name->setText(m_name);
+    ui->le_feeling->setText(m_feeling);
 }
 
 void SetUserDialog::checkForUpdatesOnShow()
@@ -71,14 +80,15 @@ void SetUserDialog::setUpdatesPaused(bool paused)
 
 void SetUserDialog::on_pb_commit_clicked()
 {
-    int iconid = ui->cbx_icon->currentIndex();
-    if (iconid == m_uploadedAvatarIndex) {
-        iconid = m_iconid;
-    }
+    const bool custom = ui->cbx_icon->currentIndex() == kBuiltInAvatarCount;
+    const int iconid = custom ? m_iconid : ui->cbx_icon->currentIndex();
+    // Empty bytes only mean "delete" when leaving an existing custom avatar.
+    const QByteArray data = custom ? m_newAvatarData : QByteArray();
+    const bool avatarChanged = custom ? !data.isEmpty() : !m_savedAvatar.isNull();
     const QString name = ui->le_name->text();
     const QString feeling = ui->le_feeling->text();
 
-    if (m_iconid == iconid && m_name == name && m_feeling == feeling && !m_avatarChanged) {
+    if (m_iconid == iconid && m_name == name && m_feeling == feeling && !avatarChanged) {
         return;
     }
 
@@ -87,18 +97,14 @@ void SetUserDialog::on_pb_commit_clicked()
         return;
     }
 
-    if (feeling.isEmpty() || feeling.length() > 20) {
+    if (feeling.length() > 20) {
         QMessageBox::about(this, "提示", "签名非法");
         return;
     }
 
     hide();
-    Q_EMIT SIG_userSetCommit(iconid, name, feeling,
-                             m_hasCustomAvatar ? m_avatarData : QByteArray(),
-                             m_avatarChanged);
-
-    slot_setInfo(iconid, name, feeling);
-    m_avatarChanged = false;
+    resetDraft();
+    Q_EMIT SIG_userSetCommit(iconid, name, feeling, data, avatarChanged);
 }
 
 void SetUserDialog::on_pb_clear_clicked()
@@ -109,17 +115,13 @@ void SetUserDialog::on_pb_clear_clicked()
 
 void SetUserDialog::slot_setInfo(int iconid, QString name, QString feeling)
 {
+    const bool editingAvatar = hasAvatarDraft();
     m_iconid = qBound(0, iconid, kBuiltInAvatarCount - 1);
     m_name = name;
     m_feeling = feeling;
-
-    if (!m_hasCustomAvatar) {
-        m_blockAvatarSelection = true;
-        ui->cbx_icon->setCurrentIndex(m_iconid);
-        m_blockAvatarSelection = false;
-    }
-    ui->le_feeling->setText(m_feeling);
-    ui->le_name->setText(m_name);
+    if (!editingAvatar && m_savedAvatar.isNull()) ui->cbx_icon->setCurrentIndex(m_iconid);
+    if (!ui->le_feeling->isModified()) ui->le_feeling->setText(m_feeling);
+    if (!ui->le_name->isModified()) ui->le_name->setText(m_name);
 }
 
 QByteArray SetUserDialog::encodeAvatar(const QImage &avatar) const
@@ -145,30 +147,32 @@ QByteArray SetUserDialog::encodeAvatar(const QImage &avatar) const
     return data;
 }
 
-void SetUserDialog::setCustomAvatar(const QImage &avatar, bool changed)
+bool SetUserDialog::hasAvatarDraft() const
 {
-    const QByteArray data = encodeAvatar(avatar);
-    if (data.isEmpty()) {
-        QMessageBox::warning(this, "提示", "头像处理失败，请选择一张 JPG、PNG 或 BMP 图片");
-        return;
-    }
+    const int savedIndex = m_savedAvatar.isNull() ? m_iconid : kBuiltInAvatarCount;
+    return !m_newAvatarData.isEmpty() || ui->cbx_icon->currentIndex() != savedIndex;
+}
 
-    m_blockAvatarSelection = true;
-    const QIcon icon(QPixmap::fromImage(avatar.scaled(62, 62, Qt::KeepAspectRatio,
-                                                       Qt::SmoothTransformation)));
-    if (m_uploadedAvatarIndex < 0) {
-        m_uploadedAvatarIndex = ui->cbx_icon->count();
-        ui->cbx_icon->addItem(icon, "已上传");
+void SetUserDialog::refreshAvatarPicker(bool keepSelection)
+{
+    auto *picker = ui->cbx_icon;
+    const int selected = picker->currentIndex();
+    const bool pending = !m_newAvatarData.isEmpty();
+    // Preview the exact square JPEG that will be uploaded. Never re-encode a download.
+    const QImage avatar = pending ? QImage::fromData(m_newAvatarData, "JPG") : m_savedAvatar;
+    if (avatar.isNull()) {
+        if (picker->count() > kBuiltInAvatarCount) picker->removeItem(kBuiltInAvatarCount);
     } else {
-        ui->cbx_icon->setItemIcon(m_uploadedAvatarIndex, icon);
-        ui->cbx_icon->setItemText(m_uploadedAvatarIndex, "已上传");
+        const QIcon icon(QPixmap::fromImage(avatar));
+        const QString label = pending ? QStringLiteral("待保存") : QStringLiteral("已上传");
+        if (picker->count() == kBuiltInAvatarCount) picker->addItem(icon, label);
+        else {
+            picker->setItemIcon(kBuiltInAvatarCount, icon);
+            picker->setItemText(kBuiltInAvatarCount, label);
+        }
     }
-    ui->cbx_icon->setCurrentIndex(m_uploadedAvatarIndex);
-    m_blockAvatarSelection = false;
-
-    m_avatarData = data;
-    m_hasCustomAvatar = true;
-    m_avatarChanged = changed;
+    const int current = avatar.isNull() ? m_iconid : kBuiltInAvatarCount;
+    picker->setCurrentIndex(keepSelection && selected < picker->count() ? selected : current);
 }
 
 void SetUserDialog::on_pb_uploadAvatar_clicked()
@@ -186,22 +190,18 @@ void SetUserDialog::on_pb_uploadAvatar_clicked()
         QMessageBox::warning(this, "提示", "无法读取该图片，请选择 JPG、PNG 或 BMP 图片");
         return;
     }
-    setCustomAvatar(avatar, true);
-}
-
-void SetUserDialog::on_cbx_icon_currentIndexChanged(int index)
-{
-    if (m_blockAvatarSelection || index == m_uploadedAvatarIndex) {
+    const QByteArray data = encodeAvatar(avatar);
+    if (data.isEmpty()) {
+        QMessageBox::warning(this, "提示", "头像处理失败，请选择一张 JPG、PNG 或 BMP 图片");
         return;
     }
-    if (m_hasCustomAvatar) {
-        m_hasCustomAvatar = false;
-        m_avatarData.clear();
-        m_avatarChanged = true;
-    }
+    m_newAvatarData = data;
+    refreshAvatarPicker(false);
 }
 
 void SetUserDialog::slot_setAvatarImage(const QImage &avatar)
 {
-    setCustomAvatar(avatar, false);
+    const bool keepSelection = hasAvatarDraft();
+    m_savedAvatar = avatar;
+    refreshAvatarPicker(keepSelection);
 }

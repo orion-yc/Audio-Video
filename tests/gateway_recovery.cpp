@@ -91,6 +91,32 @@ int main(int argc, char **argv) {
     check(waitFor([&] { return loggedIn == 1; }) && logins == 2 && failures == 0,
           "transient login 520 is retried once and succeeds");
     check(reportedVersion, "gateway requests report the application version");
+    {
+        QPointer<QTcpSocket> self, other;
+        QList<QByteArray> mine, theirs;
+        const auto avatars = QObject::connect(&gateway, &GatewayClient::avatarReceived, &app,
+                [&](qint64 id, const QByteArray &data) { (id == 7 ? mine : theirs).append(data); });
+        handler = [&](QTcpSocket *socket, const QByteArray &path) {
+            if (path == "/v1/users/7/avatar") self = socket;
+            else if (path == "/v1/users/12/avatar") other = socket;
+            else if (path == "/v1/me/avatar") respond(socket, 204, {});
+            else respond(socket, 404, {});
+        };
+        gateway.fetchAvatar(7);
+        gateway.fetchAvatar(12);
+        check(waitFor([&] { return self && other; }), "both avatar downloads are pending");
+        gateway.uploadAvatar("new-photo");
+        check(waitFor([&] { return mine.size() == 1; }) && mine.first() == "new-photo",
+              "a successful upload returns the new avatar immediately");
+        respond(self, 200, "old-photo");
+        respond(other, 200, "other-photo");
+        check(waitFor([&] { return !theirs.isEmpty(); }) && theirs.first() == "other-photo",
+              "changing my photo does not discard another member's download");
+        gateway.uploadAvatar({});
+        check(waitFor([&] { return mine.size() >= 2; }) && mine.size() == 2 && mine.last().isEmpty(),
+              "a stale download cannot override the upload or built-in selection");
+        QObject::disconnect(avatars);
+    }
     int rooms = 0, joined = 0;
     QObject::connect(&gateway, &GatewayClient::roomJoined, &app, [&] { ++joined; });
     handler = [&](QTcpSocket *s, const QByteArray &path) {

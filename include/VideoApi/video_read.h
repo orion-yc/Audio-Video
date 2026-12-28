@@ -6,7 +6,7 @@
 #include <QThread>
 #include <QTimer>
 #include "video_common.h"
-#include<myfacedetect.h>
+#include "camera_effects.h"
 
 class CameraCaptureWorker : public QObject
 {
@@ -31,11 +31,7 @@ private:
     cv::VideoCapture m_capture;
     QTimer *m_timer;
     int m_captureFrameRate;
-    int m_funnyPic;
-    bool m_faceDetectionReady;
-    QImage m_tuer;
-    QImage m_hat;
-    std::vector<cv::Rect> m_vecLastFace;
+    CameraEffects m_effects;
 };
 
 // The controller stays on the GUI thread while the device runs in a worker.
@@ -45,7 +41,6 @@ class Video_Read : public QObject
 public:
     explicit Video_Read(QObject *parent = nullptr);
     ~Video_Read();
-    enum funnyPic_type{ fp_tuer = 1 , fp_hat };
 
 signals:
     void SIG_videoFrame(QImage image);

@@ -71,22 +71,35 @@ void CKernal::setupWebRtc() {
         if (m_webRegistration && m_webRegistration->userId == m_userid) {
             auto draft = std::move(*m_webRegistration);
             m_webRegistration.reset();
+            m_profileSavePending = true;
             m_webAvatarChanged = draft.avatarChanged;
             m_webAvatar = std::move(draft.avatar);
             m_gateway->updateProfile(draft.name.isEmpty() ? m_name : draft.name,
                                      draft.icon, m_userFeeling);
-        } else {
+        } else if (!m_webAvatarChanged) {
             requestAvatar(m_userid);
         }
     });
-    connect(m_gateway,&GatewayClient::profileSaved,this,[this]{
-        if(m_webAvatarChanged){m_webAvatarChanged=false;m_gateway->uploadAvatar(m_webAvatar);m_webAvatar.clear();}
-        else QMessageBox::information(m_setUserDialog,QStringLiteral("提示"),QStringLiteral("用户资料已保存"));
+    connect(m_gateway, &GatewayClient::profileSaved, this, [this] {
+        if (m_webAvatarChanged) {
+            m_webAvatarChanged = false;
+            m_gateway->uploadAvatar(m_webAvatar);
+            m_webAvatar.clear();
+            return;
+        }
+        m_profileSavePending = false;
+        QMessageBox::information(m_setUserDialog, QStringLiteral("提示"), QStringLiteral("用户资料已保存"));
     });
-    connect(m_gateway,&GatewayClient::avatarSaved,this,[this]{QMessageBox::information(m_setUserDialog,QStringLiteral("提示"),QStringLiteral("头像已保存"));});
+    connect(m_gateway, &GatewayClient::avatarSaved, this, [this] {
+        m_profileSavePending = false;
+        QMessageBox::information(m_setUserDialog, QStringLiteral("提示"), QStringLiteral("头像已保存"));
+    });
     connect(m_gateway,&GatewayClient::avatarReceived,this,[this](qint64 id,const QByteArray &bytes){
         QImage avatar;if(!bytes.isEmpty()&&!avatar.loadFromData(bytes,"JPG"))return;
-        if(id==m_userid){m_userAvatar=avatar;updateOwnRoomAvatar(avatar.isNull()?builtInAvatar(m_userIconId):avatar);}
+        if (id == m_userid) {
+            applyOwnAvatar(avatar);
+            return;
+        }
         auto p=m_mapIDToUserShow.find(static_cast<int>(id));
         if(p!=m_mapIDToUserShow.end())p->second->slot_setAvatarImage(avatar.isNull()?builtInAvatar(5):avatar);
         m_roomDialog->slot_setBigAvatar(static_cast<int>(id),avatar);
@@ -150,7 +163,8 @@ void CKernal::setupWebRtc() {
         if(op=="login"||op=="register"){
             m_loginPending=false;m_loginDeadline->stop();m_loginTimeoutTimer->stop();m_loginDialog->slot_setLoginPending(false);
         }
-        if (op == "register" || op == "login" || op == "profile") clearWebDraft();
+        if (op == "register" || op == "login" || op == "profile" || op == "avatar") clearWebDraft();
+        if (op == "avatar") requestAvatar(m_userid);
         if (op == "room") {
             clearRoomRequest();
             m_demoDialog->slot_setPushButton_enable(true);
@@ -250,6 +264,7 @@ void CKernal::clearWebDraft()
 {
     if (m_webRegistration) m_webRegistration->password.fill(QChar(0));
     m_webRegistration.reset();
+    m_profileSavePending = false;
     m_webAvatarChanged = false;
     m_webAvatar.clear();
 }

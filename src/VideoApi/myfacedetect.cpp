@@ -1,117 +1,189 @@
 #include "myfacedetect.h"
-#if !defined(_MSC_VER)
-#include <opencv2/objdetect.hpp>
-#endif
-#include<QCoreApplication>
-#include<qDebug>
 
-#if !defined(_MSC_VER)
-cv::CascadeClassifier face_cascade;
-cv::CascadeClassifier eyes_cascade;
-cv::String window_name_face = "Capture - Face";
-#endif
+#include <QDebug>
+#include <QFile>
+#include <opencv2/core.hpp>
+#include <opencv2/imgproc.hpp>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <vector>
 
-MyFaceDetect::MyFaceDetect()
-{
+namespace {
+// The bundled opencv_world has core and imgproc but no objdetect. Evaluate
+// just the upright, single-split Haar model shipped with this application.
+constexpr int kWindow = 24;
+constexpr int kSampleEdge = 384;
+constexpr int kMinVotes = 5;
+constexpr double kScaleStep = 1.095;
 
-}
+struct FeatureRect {
+    int x, y, width, height, weight;
 
-#if defined(_MSC_VER)
-void MyFaceDetect::FaceDetectInit()
-{
-}
-
-void MyFaceDetect::detectAndDisplay(cv::Mat &, std::vector<cv::Rect> &faces)
-{
-    faces.clear();
-}
-#else
-void MyFaceDetect::FaceDetectInit()
-{
-    // 将 xml 文件放在 exe 同级的目录下面
-    QString face_cascade_name = QCoreApplication::applicationDirPath()
-            +"/haarcascade_frontalface_default.xml";
-    //+"/haarcascade_frontalface_alt_tree.xml";
-    //+ "/lbpcascade_frontalface.xml" ;
-    //"haarcascade_frontalface_alt.xml" //lbpcascade_frontalface.xml;
-    QString eyes_cascade_name = QCoreApplication::applicationDirPath()
-             +"/haarcascade_eye.xml";
-            //+"/haarcascade_eye_tree_eyeglasses.xml";
-    //haarcascade_eye_tree_eyeglasses.xml;
-    // 根据路径加载 xml 文件
-    qDebug() << face_cascade_name;
-    //-- 1. Load the cascade
-    if( !face_cascade.load( face_cascade_name.toStdString() ) )
+    int score(const int *window, int stride) const
     {
-        qDebug()<< "--(!)Error loading face " ;
-        return;
+        const int *top = window + y * stride + x;
+        const int *bottom = top + height * stride;
+        return (bottom[width] - bottom[0] - top[width] + top[0]) * weight;
     }
-    qDebug() << eyes_cascade_name;
-    if( !eyes_cascade.load( eyes_cascade_name.toStdString() ) )
-    {
-        qDebug()<<"--(!)Error loading eyes " ;
-        return;
-    }
-}
+};
 
-void MyFaceDetect::detectAndDisplay(cv::Mat &frame, std::vector<cv::Rect> &faces)
+struct Stump {
+    std::array<FeatureRect, 3> rects{};
+    float threshold, left, right;
+};
+
+struct Stage {
+    std::vector<Stump> stumps;
+    float threshold;
+};
+
+using Cascade = std::vector<Stage>;
+
+Cascade loadCascade()
 {
-    cv::Mat frame_gray;
-    //首先 , 得到无颜色的图片用于做识别
-    cv::cvtColor(frame, frame_gray, cv::COLOR_BGR2GRAY);
-    cv::equalizeHist( frame_gray, frame_gray );
-    //-- 多尺寸检测人脸
-    //第三个参数 每个图像比例下图像大小减少多少的参数。
-    //第四个参数 指定每个候选矩形应该为邻居保留多少个像素。
-    //第五个参数 参数与函数 cvHaarDetectObjects 中的旧级联具有相同的含义。是新版本还是旧版本
-    //第六个参数 最小可能对象大小。小于该值的对象将被忽略。
-    //第七个参数 最大可能对象大小。大于该值的对象将被忽略
-    face_cascade.detectMultiScale( frame_gray, faces
-                                   , 1.2, 6, 0, cv::Size(100,100) , cv::Size(500, 500) );
+    QFile model(QStringLiteral(":/models/haarcascade_frontalface_default.xml"));
+    if (!model.open(QIODevice::ReadOnly)) return {};
+    const cv::FileStorage storage(model.readAll().toStdString(),
+                                  cv::FileStorage::READ | cv::FileStorage::MEMORY);
+    const auto cascade = storage["cascade"];
+    if (cascade["featureType"].string() != "HAAR" || int(cascade["width"]) != kWindow
+        || int(cascade["height"]) != kWindow) return {};
 
-    //imshow( "capture_face", frame );
-    //为了防止误识别, 再识别眼睛
-    for( auto ite = faces.begin() ; ite != faces.end() ; )
-    {
-        cv::Rect rct = *ite;
-        cv::Mat faceROI = frame_gray( rct );
-        std::vector<cv::Rect> eyes;
-        //-- 在每张人脸上检测双眼
-        eyes_cascade.detectMultiScale( faceROI, eyes , 1.01, 2, 0 , cv::Size(20, 20) );
-        //正常 鼻子的大小 应该不超过脸的 1/3
-        if( eyes.size() != 2 )
-        {
-            ite = faces.erase(ite);
-        }else
-        {
-            if( rct.height*0.5 < eyes[0].y ){
-                ite = faces.erase(ite);
-                continue;
-            }
-            // ellipse( frame, center, Size( rct.width*0.5, rct.height*0.5), 0, 0, 360,
-            //Scalar( 255, 0, 255 ), 4, 8, 0 );
-            // Rect rctnose;
-            // rctnose.x = nose[0].x + rct.x;
-            // rctnose.y = nose[0].y + rct.y;
-            // rctnose.width = nose[0].width;
-            // rctnose.height = nose[0].height;
-            // Point nosecenter( rctnose.x + rctnose.width*0.5, rctnose.y
-            //+rctnose.height*0.5 );
-            // ellipse( frame, nosecenter, Size( rctnose.width*0.5,
-            //rctnose.height*0.5),0, 0, 360, Scalar( 255, 0, 255 ), 4, 8, 0 );
-            ++ite;
+    std::vector<std::array<FeatureRect, 3>> features;
+    for (const auto &node : cascade["features"]) {
+        const auto rects = node["rects"];
+        if (int(node["tilted"]) != 0 || rects.size() < 2 || rects.size() > 3) return {};
+        auto &feature = features.emplace_back();
+        int i = 0;
+        for (const auto &r : rects) {
+            if (r.size() != 5) return {};
+            FeatureRect rect{int(r[0]), int(r[1]), int(r[2]), int(r[3]), int(r[4])};
+            if (rect.x < 0 || rect.y < 0 || rect.width <= 0 || rect.height <= 0
+                || rect.x > kWindow - rect.width || rect.y > kWindow - rect.height) return {};
+            feature[i++] = rect;
         }
     }
-    //绘制识别的人脸矩形
-    for( auto ite = faces.begin() ; ite != faces.end() ; ++ite )
-    {
-        cv::Rect rct = *ite;
-        cv::Point center( rct.x + rct.width*0.5, rct.y + rct.height*0.5 );
-        cv::ellipse( frame, center, cv::Size( rct.width*0.5, rct.height*0.5), 0, 0, 360,
-                 cv::Scalar( 255, 0, 255 ), 4, 8, 0 );
-    }
-    //-- 显示结果图像
-   // imshow( window_name_face, frame );
 
+    Cascade stages;
+    for (const auto &node : cascade["stages"]) {
+        auto &stage = stages.emplace_back();
+        stage.threshold = float(node["stageThreshold"]);
+        for (const auto &weak : node["weakClassifiers"]) {
+            const auto split = weak["internalNodes"];
+            const auto leaves = weak["leafValues"];
+            if (split.size() != 4 || int(split[0]) != 0 || int(split[1]) != -1
+                || leaves.size() != 2) return {};
+            const int index = int(split[2]);
+            if (index < 0 || size_t(index) >= features.size()) return {};
+            stage.stumps.push_back({features[index], float(split[3]), float(leaves[0]), float(leaves[1])});
+        }
+        if (stage.stumps.empty()) return {};
+    }
+    return stages;
 }
-#endif
+
+bool isFace(const Cascade &cascade, const int *sum, const double *squared, int stride)
+{
+    // Normalize the features using the inner 22x22 pixels, excluding the border.
+    constexpr int side = kWindow - 2;
+    constexpr int area = side * side;
+    const auto innerSum = [stride](const auto *p) {
+        p += stride + 1;
+        return p[side * stride + side] - p[side * stride] - p[side] + p[0];
+    };
+    const double total = innerSum(sum);
+    const double variance = area * innerSum(squared) - total * total;
+    if (variance < (area * 8.0) * (area * 8.0)) return false;
+    const float norm = float(std::sqrt(variance));
+    for (const auto &stage : cascade) {
+        float score = 0;
+        for (const auto &stump : stage.stumps) {
+            const auto &r = stump.rects;
+            int value = r[0].score(sum, stride) + r[1].score(sum, stride);
+            if (r[2].weight) value += r[2].score(sum, stride);
+            score += value < stump.threshold * norm ? stump.left : stump.right;
+        }
+        if (score < stage.threshold) return false;
+    }
+    return true;
+}
+
+QList<QRectF> groupFaces(const std::vector<cv::Rect> &hits)
+{
+    // A real face should match several nearby windows and scales.
+    std::vector<int> labels;
+    const int count = cv::partition(hits, labels, [](const cv::Rect &a, const cv::Rect &b) {
+        return (a & b).area() > 0.52 * qMax(a.area(), b.area());
+    });
+    struct Group { int x = 0, y = 0, width = 0, votes = 0; };
+    std::vector<Group> groups(count);
+    for (size_t i = 0; i < hits.size(); ++i) {
+        Group &g = groups[labels[i]];
+        g.x += hits[i].x;
+        g.y += hits[i].y;
+        g.width += hits[i].width;
+        ++g.votes;
+    }
+    // A smaller window over one eye may pass independently. Keep the
+    // strongest cluster when it already covers most of another candidate.
+    std::sort(groups.begin(), groups.end(), [](const Group &a, const Group &b) {
+        return a.votes > b.votes;
+    });
+    QList<QRectF> faces;
+    for (const auto &g : groups) {
+        if (g.votes < kMinVotes) break;
+        const double scale = 1.0 / g.votes;
+        const QRectF face(g.x * scale, g.y * scale, g.width * scale, g.width * scale);
+        const auto duplicate = [&face](const QRectF &other) {
+            const auto overlap = face.intersected(other);
+            const double side = qMin(face.width(), other.width());
+            return overlap.width() * overlap.height() > 0.55 * side * side;
+        };
+        if (std::none_of(faces.cbegin(), faces.cend(), duplicate)) faces.append(face);
+    }
+    return faces;
+}
+} // namespace
+
+QList<QRectF> MyFaceDetect::detect(const QImage &frame)
+{
+    if (frame.width() < kWindow || frame.height() < kWindow) return {};
+    try {
+        static const Cascade cascade = loadCascade();
+        if (cascade.empty()) return {};
+        const QImage rgb = frame.convertToFormat(QImage::Format_RGB888);
+        const cv::Mat source(rgb.height(), rgb.width(), CV_8UC3,
+                             const_cast<uchar *>(rgb.constBits()), rgb.bytesPerLine());
+        const double reduction = qMin(1.0, double(kSampleEdge) / qMax(source.cols, source.rows));
+        if (qMin(source.cols, source.rows) * reduction < kWindow) return {};
+        cv::Mat sample, gray;
+        cv::resize(source, sample, {}, reduction, reduction, cv::INTER_LINEAR);
+        // Each window normalizes its own contrast. Global equalization can
+        // erase facial details when a plain wall fills most of the frame.
+        cv::cvtColor(sample, gray, cv::COLOR_RGB2GRAY);
+
+        std::vector<cv::Rect> hits;
+        cv::Mat level, sum, squared;
+        for (double scale = 1.0; ; scale *= kScaleStep) {
+            const cv::Size size(qRound(gray.cols / scale), qRound(gray.rows / scale));
+            if (size.width < kWindow || size.height < kWindow) break;
+            cv::resize(gray, level, size, 0, 0, cv::INTER_LINEAR);
+            cv::integral(level, sum, squared, CV_32S, CV_64F);
+            const double toFrame = scale / reduction;
+            const int width = qRound(kWindow * toFrame);
+            // A single pixel in the smaller levels spans several camera pixels.
+            const int step = scale >= 2.0 ? 1 : 2;
+            for (int y = 0; y <= level.rows - kWindow; y += step) {
+                for (int x = 0; x <= level.cols - kWindow; x += step) {
+                    if (isFace(cascade, sum.ptr<int>(y) + x, squared.ptr<double>(y) + x, sum.cols))
+                        hits.emplace_back(qRound(x * toFrame), qRound(y * toFrame), width, width);
+                }
+            }
+        }
+        return groupFaces(hits);
+    } catch (const cv::Exception &error) {
+        qWarning() << "Camera face detection failed:" << error.what();
+        return {};
+    }
+}

@@ -256,7 +256,11 @@ void GatewayClient::fetchAvatar(qint64 id) {
     if (id<=0) return;
     // Missing custom avatars are an ordinary built-in-avatar case.
     const quint64 version=m_avatarVersion;
-    request("GET",QString("/v1/users/%1/avatar").arg(id),{},"avatar-fetch",[this,id,version](int,const QByteArray &data){if(version==m_avatarVersion)Q_EMIT avatarReceived(id,data);});
+    request("GET", QString("/v1/users/%1/avatar").arg(id), {}, "avatar-fetch",
+            [this, id, version](int, const QByteArray &data) {
+        // A local upload only invalidates earlier downloads of our own avatar.
+        if (id != m_userId || version == m_avatarVersion) Q_EMIT avatarReceived(id, data);
+    });
 }
 void GatewayClient::listRooms(const QString &cursor) {
     cancelRoomList();

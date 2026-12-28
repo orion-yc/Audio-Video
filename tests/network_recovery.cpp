@@ -1,6 +1,7 @@
 #include <QObject>
 #include <QAbstractSocket>
 #include <QByteArray>
+#include <QBuffer>
 #include <QTcpSocket>
 #include <QTimer>
 #include <logindialog.h>
@@ -45,6 +46,7 @@
 #include "release_update_checks.h"
 #include "remote_video_checks.h"
 #include "desktop_frame_checks.h"
+#include "camera_effect_checks.h"
 #include "track_publication_state.h"
 
 struct NetworkRecoveryTest {
@@ -89,6 +91,7 @@ int NetworkRecoveryTest::run(int argc, char **argv)
     checkReleaseUpdates(check);
     checkRemoteVideo(check);
     checkDesktopFrame(check);
+    checkCameraEffects(kernel->m_roomDialog, check);
 
     DesktopRateControl rate;
     constexpr int ceiling = 8000000;
@@ -308,11 +311,15 @@ int NetworkRecoveryTest::run(int argc, char **argv)
     auto *desktopButton = kernel->m_roomDialog->findChild<QCheckBox *>("cb_desk");
     auto *cameraButton = kernel->m_roomDialog->findChild<QCheckBox *>("cb_capture");
     auto *screenPicker = kernel->m_roomDialog->findChild<QComboBox *>("desktopScreen");
+    auto *effectPicker = kernel->m_roomDialog->findChild<QComboBox *>("cbx_moji");
     kernel->m_roomDialog->resize(960, 640);
     kernel->m_roomDialog->grab();
     check(desktopButton && cameraButton && screenPicker && desktopButton->width() > 0
           && desktopButton->y() > cameraButton->y() && screenPicker->x() > desktopButton->x(),
           "narrow meeting windows move desktop tools to a second row");
+    check(effectPicker && effectPicker->x() > cameraButton->x()
+          && qAbs(effectPicker->y() - cameraButton->y()) < 12,
+          "camera effects stay next to the camera when the desktop toolbar wraps");
     kernel->m_roomDialog->resize(1600, 800);
     kernel->m_roomDialog->grab();
     check(desktopButton->x() > cameraButton->x() && qAbs(desktopButton->y() - cameraButton->y()) < 12,
@@ -382,6 +389,47 @@ int NetworkRecoveryTest::run(int argc, char **argv)
         check(avatars->currentIndex() == 3 && name->text() == "Next"
               && profile.findChild<QLineEdit*>("le_feeling")->text().isEmpty(),
               "settings clears the prior profile while loading a new account");
+    }
+    {
+        SetUserDialog profile;
+        profile.beginUserSession(3, "Guest");
+        auto *avatars = profile.findChild<QComboBox*>("cbx_icon");
+        auto *save = profile.findChild<QPushButton*>("pb_commit");
+        QImage custom(48, 48, QImage::Format_RGB32);
+        custom.fill(Qt::cyan);
+        profile.slot_setAvatarImage(custom);
+        profile.slot_setInfo(3, "Guest", {});
+        check(avatars->count() == 37 && avatars->currentText() == QStringLiteral("已上传")
+              && !avatars->itemIcon(3).pixmap(24, 24).isNull(),
+              "a late profile preserves the uploaded avatar and the fourth built-in icon works");
+        int submissions = 0;
+        bool changedAvatar = false, deleted = false;
+        QObject::connect(&profile, &SetUserDialog::SIG_userSetCommit, &profile,
+                         [&](int icon, const QString &, const QString &, const QByteArray &data, bool changed) {
+            ++submissions;
+            changedAvatar = changed;
+            deleted = changed && data.isEmpty() && icon == 6;
+        });
+        avatars->setCurrentIndex(6);
+        profile.slot_setAvatarImage(custom);
+        check(avatars->currentIndex() == 6, "a late download respects an unsaved avatar selection");
+        avatars->setCurrentIndex(36);
+        save->click();
+        check(!submissions, "switching back to the uploaded avatar does not delete or upload it");
+        profile.findChild<QLineEdit*>("le_name")->setText("Changed");
+        save->click();
+        check(submissions == 1 && !changedAvatar, "nickname edits keep a custom avatar with an empty signature");
+        profile.show();
+        avatars->setCurrentIndex(6);
+        profile.close();
+        profile.show();
+        check(avatars->currentIndex() == 36, "reopening settings cancels an uncommitted avatar change");
+        avatars->setCurrentIndex(6);
+        save->click();
+        check(submissions == 2 && deleted, "saving a built-in avatar removes the existing custom photo");
+        profile.beginUserSession(9, "Next");
+        check(avatars->count() == 36 && avatars->currentIndex() == 9,
+              "a previous account's custom avatar is never offered after switching users");
     }
     {
         demoDialog lobby;
@@ -506,6 +554,34 @@ int NetworkRecoveryTest::run(int argc, char **argv)
           "failed automatic login cannot apply registration profile to a later account");
 
     kernel->m_userid = 7;
+    kernel->m_loggedIn = true;
+    {
+        auto *lobbyIcon = kernel->m_demoDialog->findChild<QPushButton*>("pb_icon");
+        auto *settingsIcon = kernel->m_setUserDialog->findChild<QComboBox*>("cbx_icon");
+        kernel->m_gateway->profileReceived({{"id", 7}, {"name", "Me"}, {"icon", 3}});
+        QImage custom(48, 48, QImage::Format_RGB32);
+        custom.fill(QColor(40, 180, 135));
+        QBuffer jpeg;
+        jpeg.open(QIODevice::WriteOnly);
+        check(custom.save(&jpeg, "JPG"), "test avatar encodes as JPEG");
+        kernel->m_gateway->avatarReceived(7, jpeg.data());
+        setup->click();
+        const auto selectedImage = [&] {
+            return settingsIcon->itemIcon(settingsIcon->currentIndex()).pixmap(32, 32).toImage();
+        };
+        check(lobbyIcon && settingsIcon && settingsIcon->currentText() == QStringLiteral("已上传")
+              && selectedImage() == lobbyIcon->icon().pixmap(32, 32).toImage()
+              && selectedImage().pixelColor(16, 16).green() > 170,
+              "the gateway avatar is identical in the lobby and newly opened settings");
+        kernel->m_gateway->avatarReceived(18, {});
+        kernel->m_gateway->avatarReceived(7, "invalid");
+        check(settingsIcon->currentIndex() == 36, "other members and malformed replies cannot clear my photo");
+        kernel->m_gateway->avatarReceived(7, {});
+        check(settingsIcon->count() == 36 && settingsIcon->currentIndex() == 3
+              && kernel->m_userAvatar.isNull() && !selectedImage().isNull(),
+              "missing custom image restores the profile's own built-in avatar");
+        kernel->m_setUserDialog->hide();
+    }
     kernel->m_webRoomName = "room-current";
     kernel->slot_setJoinedRoom(1);
     const QMap<int, QString> members{{7, "Me"}, {18, "Guest"}};
