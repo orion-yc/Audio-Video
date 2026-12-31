@@ -1,3 +1,5 @@
+QT += concurrent
+
 !use_client_core:HEADERS += \
     $$PWD/../include/VideoApi/remote_video_frames.h \
     $$PWD/../include/VideoApi/desktop_rate_control.h \
@@ -5,6 +7,7 @@
     $$PWD/../include/VideoApi/desk_read.h \
     $$PWD/../include/VideoApi/dxgi_desktop_capture.h \
     $$PWD/../include/VideoApi/h264codec.h \
+    $$PWD/../include/VideoApi/camera_effects.h \
     $$PWD/../include/VideoApi/myfacedetect.h \
     $$PWD/../include/VideoApi/video_common.h \
     $$PWD/../include/VideoApi/video_decode_worker.h \
@@ -17,6 +20,7 @@
     $$PWD/../src/VideoApi/desk_read.cpp \
     $$PWD/../src/VideoApi/dxgi_desktop_capture.cpp \
     $$PWD/../src/VideoApi/h264codec.cpp \
+    $$PWD/../src/VideoApi/camera_effects.cpp \
     $$PWD/../src/VideoApi/myfacedetect.cpp \
     $$PWD/../src/VideoApi/video_decode_worker.cpp \
     $$PWD/../src/VideoApi/rtc_session.cpp \

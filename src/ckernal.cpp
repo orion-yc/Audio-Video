@@ -968,10 +968,9 @@ void CKernal::slot_dealUserInfoRq(uint socket, char *buf, int nlen)
         const bool avatarChanged = m_pendingProfileAvatarChanged;
         clearPendingProfileSave();
         if (avatarChanged) {
-            if (!sendAvatarUpload(avatarData)) {
-                QMessageBox::warning(m_setUserDialog, "提示",
-                                     "头像未上传，正在重新登录后重试");
-            }
+            if (sendAvatarUpload(avatarData)) return;
+            QMessageBox::warning(m_setUserDialog, "提示",
+                                 "头像未上传，正在重新登录后重试");
         } else {
             QMessageBox::information(m_setUserDialog, "提示", "用户资料已保存");
         }
@@ -994,9 +993,7 @@ void CKernal::slot_dealAvatarUploadRs(uint socket, char *buf, int nlen)
     if (rs->m_result == 0) {
         if (m_avatarUploadPending) {
             if (m_pendingAvatarUploadData.isEmpty()) {
-                m_userAvatar = QImage();
-                m_demoDialog->slot_setInfo(m_name, m_userIconId);
-                updateOwnRoomAvatar(builtInAvatar(m_userIconId));
+                applyOwnAvatar({});
             } else {
                 QImage avatar;
                 if (avatar.loadFromData(m_pendingAvatarUploadData, "JPG")) {
@@ -1061,14 +1058,10 @@ void CKernal::slot_dealAvatarDataRs(uint socket, char *buf, int nlen)
         return;
     }
 
+    // An old fetch can arrive while the new avatar is being uploaded.
+    if (rs->m_TargetUserID == m_userid && m_avatarUploadPending) return;
     if (rs->m_imageSize == 0) {
-        if (rs->m_TargetUserID == m_userid) {
-            m_avatarUploadPending = false;
-            m_pendingAvatarUploadData.clear();
-            m_userAvatar = QImage();
-            m_demoDialog->slot_setInfo(m_name, m_userIconId);
-            updateOwnRoomAvatar(builtInAvatar(m_userIconId));
-        }
+        if (rs->m_TargetUserID == m_userid) applyOwnAvatar({});
         return;
     }
 
@@ -1084,9 +1077,8 @@ void CKernal::slot_dealAvatarDataRs(uint socket, char *buf, int nlen)
     }
 
     if (rs->m_TargetUserID == m_userid) {
-        m_avatarUploadPending = false;
-        m_pendingAvatarUploadData.clear();
         applyOwnAvatar(avatar);
+        return;
     }
     const auto user = m_mapIDToUserShow.find(rs->m_TargetUserID);
     if (user != m_mapIDToUserShow.end()) {
@@ -1177,7 +1169,7 @@ void CKernal::slot_setUser()
 void CKernal::slot_userSetCommit(int iconid, QString name, QString feeling,
                                  QByteArray avatarData, bool avatarChanged)
 {
-    if (m_profileSavePending) {
+    if (m_profileSavePending || m_avatarUploadPending) {
         QMessageBox::information(m_setUserDialog, "提示", "上一项用户资料正在保存，请稍候");
         return;
     }
@@ -1598,14 +1590,9 @@ QImage CKernal::builtInAvatar(int iconid) const
 
 void CKernal::applyOwnAvatar(const QImage &avatar)
 {
-    if (avatar.isNull()) {
-        return;
-    }
-
     m_userAvatar = avatar;
-    m_demoDialog->slot_setAvatarImage(avatar);
     m_setUserDialog->slot_setAvatarImage(avatar);
-    updateOwnRoomAvatar(avatar);
+    updateOwnRoomAvatar(avatar.isNull() ? builtInAvatar(m_userIconId) : avatar);
 }
 
 void CKernal::updateOwnRoomAvatar(const QImage &avatar)
@@ -1618,6 +1605,8 @@ void CKernal::updateOwnRoomAvatar(const QImage &avatar)
         user->second->slot_setAvatarImage(avatar);
     }
     m_roomDialog->slot_setBigAvatar(m_userid, avatar);
+    if (m_userProfileDialog && m_userProfileDialog->userId() == m_userid)
+        m_userProfileDialog->slot_setAvatar(avatar);
 }
 
 void CKernal::clearUserVideo(int userId)
@@ -2536,7 +2525,14 @@ void CKernal::clearPendingProfileSave()
 bool CKernal::queueUserInfoSave(int iconid, const QString& name, const QString& feeling,
                                  const QByteArray& avatarData, bool avatarChanged)
 {
-    if (m_useWebRtc) { if (!m_gateway->authenticated()) return false; m_webAvatarChanged = avatarChanged; m_webAvatar = avatarData; m_gateway->updateProfile(name, iconid, feeling); return true; }
+    if (m_useWebRtc) {
+        if (!m_gateway->authenticated()) return false;
+        m_profileSavePending = true;
+        m_webAvatarChanged = avatarChanged;
+        m_webAvatar = avatarData;
+        m_gateway->updateProfile(name, iconid, feeling);
+        return true;
+    }
     if (!hasAuthenticatedControlConnection()) {
         beginControlRecovery();
         return false;
@@ -2629,6 +2625,14 @@ void CKernal::slot_loginCommit(QString tel, QString passwd)
            passwordHash.constData(), passwordHash.size());
 
     resetAuthenticationState();
+    // A manual sign-in may switch accounts. Preserve the current picture on
+    // automatic control-channel recovery, which does not go through this slot.
+    m_userAvatar = {};
+    m_userIconId = 0;
+    m_name.clear();
+    m_userFeeling.clear();
+    m_demoDialog->slot_setInfo(m_name, m_userIconId);
+    m_setUserDialog->beginUserSession(m_userIconId, m_name);
     m_loginRequest = loginRequest;
     m_loginDeadline->start();
     m_loginPending = true;

@@ -1,14 +1,8 @@
 #include "video_read.h"
 
-#include <QPainter>
-
 CameraCaptureWorker::CameraCaptureWorker()
     : m_timer(nullptr)
     , m_captureFrameRate(CAMERA_FRAME_RATE)
-    , m_funnyPic(0)
-    , m_faceDetectionReady(false)
-    , m_tuer(":/images/tuer.png")
-    , m_hat(":/images/hat.png")
 {
 }
 
@@ -62,7 +56,7 @@ void CameraCaptureWorker::pause()
     if (m_capture.isOpened()) {
         m_capture.release();
     }
-    m_vecLastFace.clear();
+    m_effects.resetTracking();
     if (wasActive) {
         Q_EMIT SIG_captureStateChanged(false);
     }
@@ -70,13 +64,7 @@ void CameraCaptureWorker::pause()
 
 void CameraCaptureWorker::setFunnyPic(int funnyPic)
 {
-    if (funnyPic != 0 && !m_faceDetectionReady) {
-        // Normal camera use does not need cascade loading. Defer it until an
-        // effect actually needs face detection.
-        MyFaceDetect::FaceDetectInit();
-        m_faceDetectionReady = true;
-    }
-    m_funnyPic = funnyPic;
+    m_effects.setEffect(funnyPic);
 }
 
 void CameraCaptureWorker::slot_readMore()
@@ -86,43 +74,17 @@ void CameraCaptureWorker::slot_readMore()
         return;
     }
 
-    cv::cvtColor(frame, frame, cv::COLOR_BGR2RGB);
-    std::vector<cv::Rect> faces;
-    if (m_funnyPic) {
-        if (!m_faceDetectionReady) {
-            MyFaceDetect::FaceDetectInit();
-            m_faceDetectionReady = true;
-        }
-        MyFaceDetect::detectAndDisplay(frame, faces);
-    }
-
-    QImage image(reinterpret_cast<const uchar *>(frame.data), frame.cols, frame.rows,
-                 QImage::Format_RGB888);
-
-    QImage *overlay = nullptr;
-    if (m_funnyPic == Video_Read::fp_tuer) {
-        overlay = &m_tuer;
-    } else if (m_funnyPic == Video_Read::fp_hat) {
-        overlay = &m_hat;
-    }
-
-    if (!faces.empty()) {
-        m_vecLastFace = faces;
-    }
-    if (overlay) {
-        QPainter painter(&image);
-        for (const cv::Rect &face : m_vecLastFace) {
-            const int x = face.x + face.width / 2 - overlay->width() / 2 + 20;
-            const int y = face.y - overlay->height();
-            painter.drawImage(QPoint(x, y), *overlay);
-        }
-    }
-
+    // Convert into owned, stride-aware storage shared by preview and encoder.
+    QImage image(frame.cols, frame.rows, QImage::Format_RGB888);
+    if (image.isNull()) return;
+    cv::Mat rgb(image.height(), image.width(), CV_8UC3, image.bits(), image.bytesPerLine());
+    cv::cvtColor(frame, rgb, frame.channels() == 1 ? cv::COLOR_GRAY2RGB : cv::COLOR_BGR2RGB);
     if (image.width() > CAMERA_IMAGE_WIDTH || image.height() > CAMERA_IMAGE_HEIGHT) {
         image = image.scaled(CAMERA_IMAGE_WIDTH, CAMERA_IMAGE_HEIGHT,
                              Qt::KeepAspectRatio, Qt::SmoothTransformation);
     }
-    Q_EMIT SIG_videoFrame(image.copy());
+    m_effects.apply(image);
+    Q_EMIT SIG_videoFrame(image);
 }
 
 Video_Read::Video_Read(QObject *parent)

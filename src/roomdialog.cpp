@@ -23,6 +23,7 @@
 #include <QUrl>
 #include <QVBoxLayout>
 
+#include "camera_effects.h"
 #include "system_audio_read.h"
 #include "diagnostics.h"
 
@@ -50,7 +51,16 @@ RoomDialog::RoomDialog(QWidget *parent) :
     ui->horizontalLayout_2->setSpacing(10);
     ui->sa_userList->setFixedWidth(264);
     ui->pb_quit->setFixedSize(86, 36);
-    ui->cbx_moji->setFixedWidth(108);
+    {
+        const QSignalBlocker block(ui->cbx_moji);
+        ui->cbx_moji->setIconSize(QSize(22, 22));
+        for (int i = 0; i < CameraEffects::count(); ++i) {
+            const QIcon icon = i ? QIcon(CameraEffects::iconPath(i)) : QIcon();
+            ui->cbx_moji->addItem(icon, CameraEffects::name(i));
+        }
+        ui->cbx_moji->setFixedWidth(138);
+        ui->cbx_moji->setToolTip("开启摄像头后，面向镜头即可使用特效。选择“无”关闭特效。");
+    }
     ui->pb_hide->setToolTip("显示或隐藏参会者");
     ui->pb_min->setToolTip("最小化");
     ui->pb_max->setToolTip("最大化");
@@ -176,8 +186,6 @@ RoomDialog::RoomDialog(QWidget *parent) :
     m_shareTools = new QHBoxLayout;
     m_shareTools->setSpacing(10);
     ui->horizontalLayout_2->removeWidget(ui->cb_desk);
-    ui->horizontalLayout_2->removeWidget(ui->lb_moji);
-    ui->horizontalLayout_2->removeWidget(ui->cbx_moji);
     m_shareTools->addWidget(ui->cb_desk);
     m_shareTools->addWidget(qualityLabel);
     m_shareTools->addWidget(m_deskResolutionCombo);
@@ -185,8 +193,6 @@ RoomDialog::RoomDialog(QWidget *parent) :
     m_shareTools->addWidget(m_deskFrameRateCombo);
     m_shareTools->addWidget(screenLabel);
     m_shareTools->addWidget(m_deskScreenCombo);
-    m_shareTools->addWidget(ui->lb_moji);
-    m_shareTools->addWidget(ui->cbx_moji);
     m_shareTools->addStretch();
     ui->horizontalLayout_2->insertLayout(ui->horizontalLayout_2->indexOf(ui->cb_audio) + 1, m_shareTools);
     const int audioControlIndex = ui->horizontalLayout_2->indexOf(ui->cb_audio) + 1;
@@ -913,8 +919,7 @@ void RoomDialog::setSystemAudioControlsEnabled(bool enabled)
 
 void RoomDialog::on_cbx_moji_currentIndexChanged(int index)
 {
-    if(index == 1 || index == 2)
-    {
+    if (index >= 0 && index < CameraEffects::count()) {
         Q_EMIT SIG_setFunnyPic(index);
     }
 }

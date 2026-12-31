@@ -1,16 +1,25 @@
 <RCC>
     <qresource prefix="/">
+        <file alias="models/haarcascade_frontalface_default.xml">packaging/cascades/haarcascade_frontalface_default.xml</file>
         <file>bq/000.png</file>
         <file>bq/0.png</file>
         <file>bq/001.png</file>
         <file>images/color.png</file>
         <file>images/app-icon.png</file>
+        <file>images/effects/cat-ears.png</file>
+        <file>images/effects/crown.png</file>
+        <file>images/effects/hearts.png</file>
+        <file>images/effects/party.png</file>
+        <file>images/effects/shades.png</file>
+        <file>images/effects/sparkle.png</file>
+        <file>images/effects/whiskers.png</file>
         <file>images/hat.png</file>
         <file>images/style.png</file>
         <file>images/tuer.png</file>
         <file>tx/0.png</file>
         <file>tx/1.png</file>
         <file>tx/2.png</file>
+        <file>tx/3.png</file>
         <file>images/folders.png</file>
         <file>images/register.png</file>
         <file>images/sett.png</file>
